@@ -1,0 +1,12 @@
+{
+  "name": "codevision-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "pnpm --filter vscode-extension build && pnpm --filter pm-webapp build",
+    "dev": "pnpm --filter vscode-extension dev"
+  },
+  "packageManager": "pnpm@9.0.0"
+}
