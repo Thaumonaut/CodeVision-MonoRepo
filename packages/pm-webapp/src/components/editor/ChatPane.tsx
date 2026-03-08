@@ -6,6 +6,24 @@ import type { ChatMessage, ChecklistItem, DocumentPatch, QuestionCardEvent } fro
 import { QuestionCard } from './QuestionCard';
 import { QuarantineBanner } from './QuarantineBanner';
 
+function validateQuestionCard(event: unknown): event is { questionId: string; question: string; step?: number; totalSteps?: number; extensionStepsRemaining?: number; section: string; options?: unknown[]; allowFreeText?: boolean } {
+  if (!event || typeof event !== 'object') return false;
+  const e = event as Record<string, unknown>;
+  return typeof e.questionId === 'string' && typeof e.question === 'string' && typeof e.section === 'string';
+}
+
+function validateDocumentPatch(event: unknown): event is { patch_id: string; base_revision: number; seq: number; section: string; field?: string; value: string } {
+  if (!event || typeof event !== 'object') return false;
+  const e = event as Record<string, unknown>;
+  return typeof e.patch_id === 'string' && typeof e.base_revision === 'number' && typeof e.seq === 'number' && typeof e.section === 'string' && typeof e.value === 'string';
+}
+
+function validateChecklistUpdate(event: unknown): event is { item: string; complete: boolean; label?: string } {
+  if (!event || typeof event !== 'object') return false;
+  const e = event as Record<string, unknown>;
+  return typeof e.item === 'string' && typeof e.complete === 'boolean';
+}
+
 interface ChatPaneProps {
   documentId: string;
   documentType: 'chronicle' | 'prd';
@@ -44,7 +62,7 @@ export function ChatPane({
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [activeQuestionCard, setActiveQuestionCard] = useState<QuestionCardEvent | null>(null);
   const [quarantine, setQuarantine] = useState<{ reason: string } | null>(null);
-  const [currentQuestionBubbleIndex, setCurrentQuestionBubbleIndex] = useState<number | null>(null);
+  const [suppressedBubbleIndices, setSuppressedBubbleIndices] = useState<Set<number>>(new Set());
   const bottomRef = useRef<HTMLDivElement>(null);
   const firstChunkRef = useRef(false);
   const warmingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -131,7 +149,6 @@ export function ChatPane({
     setMessages(prev => [...prev, userMsg]);
     setInputValue('');
     setActiveQuestionCard(null);
-    setCurrentQuestionBubbleIndex(null);
     setQuarantine(null);
     setIsStreaming(true);
     setWarmingModel(false);
@@ -250,6 +267,10 @@ export function ChatPane({
                 return next;
               });
             } else if (event.type === 'question_card') {
+              if (!validateQuestionCard(event)) {
+                setQuarantine({ reason: 'Invalid question_card structure' });
+                continue;
+              }
               setActiveQuestionCard({
                 type: 'question_card',
                 questionId: event.questionId,
@@ -261,9 +282,16 @@ export function ChatPane({
                 options: event.options,
                 allowFreeText: event.allowFreeText ?? false,
               });
-              setCurrentQuestionBubbleIndex(questionBubbleIndexRef.current);
+              const idx = questionBubbleIndexRef.current;
+              if (idx != null) {
+                setSuppressedBubbleIndices(prev => new Set(prev).add(idx));
+              }
             } else if (event.type === 'document_patch') {
-              if (!readOnly && event.base_revision === currentRevision) {
+              if (!validateDocumentPatch(event)) {
+                setQuarantine({ reason: 'Invalid document_patch structure' });
+                continue;
+              }
+              if (!readOnly) {
                 onPatchesReceived([{
                   patch_id: event.patch_id,
                   base_revision: event.base_revision,
@@ -273,8 +301,11 @@ export function ChatPane({
                   value: event.value,
                 }]);
               }
-              // If base_revision !== currentRevision, route to conflict tray (existing behavior via onPatchesReceived or parent)
             } else if (event.type === 'checklist_update') {
+              if (!validateChecklistUpdate(event)) {
+                setQuarantine({ reason: 'Invalid checklist_update structure' });
+                continue;
+              }
               onChecklistUpdates([{ item: event.item, complete: event.complete, label: event.label }]);
             } else if (event.type === 'metadata') {
               const payload = event.payload;
@@ -302,7 +333,7 @@ export function ChatPane({
               if (checklist_updates?.length) onChecklistUpdates(checklist_updates);
             }
           } catch {
-            // ignore parse errors
+            setQuarantine({ reason: 'Malformed structured event' });
           }
         }
       }
@@ -392,7 +423,7 @@ export function ChatPane({
           <div
             key={i}
             className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            style={i === currentQuestionBubbleIndex ? { display: 'none' } : undefined}
+            style={suppressedBubbleIndices.has(i) ? { display: 'none' } : undefined}
           >
             <div
               className={`max-w-[85%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap ${
