@@ -256,11 +256,29 @@ type SetupStructuredBlock = {
     section: string;
     options?: { id: string; label: string; value: string }[];
     allowFreeText?: boolean;
+    step?: number;
+    totalSteps?: number;
+    extensionStepsRemaining?: number;
   };
   constitution_updates?: Partial<Record<string, string>>;
   brief_update?: string;
   tech_stack?: string[];
 };
+
+function buildQuestionCardPayload(structured: SetupStructuredBlock, fullText: string): Record<string, unknown> {
+  const q = structured.question!;
+  return {
+    type: "question_card",
+    questionId: `setup-${Date.now()}`,
+    question: q.text,
+    step: typeof q.step === "number" ? q.step : 1,
+    totalSteps: typeof q.totalSteps === "number" ? q.totalSteps : 6,
+    extensionStepsRemaining: typeof q.extensionStepsRemaining === "number" ? q.extensionStepsRemaining : 0,
+    section: q.section,
+    options: q.options,
+    allowFreeText: q.allowFreeText ?? true,
+  };
+}
 
 export async function POST(
   req: NextRequest,
@@ -418,17 +436,7 @@ export async function POST(
                     if (structured.question) {
                       await writer.write(
                         encoder.encode(
-                          `data: ${JSON.stringify({
-                            type: "question_card",
-                            questionId: `setup-${Date.now()}`,
-                            question: structured.question.text,
-                            step: 1,
-                            totalSteps: 6,
-                            extensionStepsRemaining: 0,
-                            section: structured.question.section,
-                            options: structured.question.options,
-                            allowFreeText: structured.question.allowFreeText ?? true,
-                          })}\n\n`,
+                          `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
                         ),
                       );
                     }
@@ -444,6 +452,11 @@ export async function POST(
                       ),
                     );
                   } catch {
+                    await writer.write(
+                      encoder.encode(
+                        `data: ${JSON.stringify({ type: "quarantine", reason: "Structured block parse failed" })}\n\n`,
+                      ),
+                    );
                     await writer.write(
                       encoder.encode(
                         `data: ${JSON.stringify({ type: "complete", message: fullText.trim() })}\n\n`,
@@ -463,17 +476,7 @@ export async function POST(
                 if (structured.question) {
                   await writer.write(
                     encoder.encode(
-                      `data: ${JSON.stringify({
-                        type: "question_card",
-                        questionId: `setup-${Date.now()}`,
-                        question: structured.question.text,
-                        step: 1,
-                        totalSteps: 6,
-                        extensionStepsRemaining: 0,
-                        section: structured.question.section,
-                        options: structured.question.options,
-                        allowFreeText: structured.question.allowFreeText ?? true,
-                      })}\n\n`,
+                      `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
                     ),
                   );
                 }
@@ -489,6 +492,11 @@ export async function POST(
                   ),
                 );
               } catch {
+                await writer.write(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ type: "quarantine", reason: "Structured block parse failed" })}\n\n`,
+                  ),
+                );
                 await writer.write(
                   encoder.encode(
                     `data: ${JSON.stringify({ type: "complete", message: fullText.trim() })}\n\n`,
@@ -537,17 +545,7 @@ export async function POST(
                     if (structured.question) {
                       await writer.write(
                         encoder.encode(
-                          `data: ${JSON.stringify({
-                            type: "question_card",
-                            questionId: `setup-${Date.now()}`,
-                            question: structured.question.text,
-                            step: 1,
-                            totalSteps: 6,
-                            extensionStepsRemaining: 0,
-                            section: structured.question.section,
-                            options: structured.question.options,
-                            allowFreeText: structured.question.allowFreeText ?? true,
-                          })}\n\n`,
+                          `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
                         ),
                       );
                     }
@@ -563,6 +561,11 @@ export async function POST(
                       ),
                     );
                   } catch {
+                    await writer.write(
+                      encoder.encode(
+                        `data: ${JSON.stringify({ type: "quarantine", reason: "Structured block parse failed" })}\n\n`,
+                      ),
+                    );
                     await writer.write(
                       encoder.encode(
                         `data: ${JSON.stringify({ type: "complete", message: fullText.trim() })}\n\n`,
@@ -582,17 +585,7 @@ export async function POST(
                 if (structured.question) {
                   await writer.write(
                     encoder.encode(
-                      `data: ${JSON.stringify({
-                        type: "question_card",
-                        questionId: `setup-${Date.now()}`,
-                        question: structured.question.text,
-                        step: 1,
-                        totalSteps: 6,
-                        extensionStepsRemaining: 0,
-                        section: structured.question.section,
-                        options: structured.question.options,
-                        allowFreeText: structured.question.allowFreeText ?? true,
-                      })}\n\n`,
+                      `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
                     ),
                   );
                 }
@@ -608,6 +601,11 @@ export async function POST(
                   ),
                 );
               } catch {
+                await writer.write(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ type: "quarantine", reason: "Structured block parse failed" })}\n\n`,
+                  ),
+                );
                 await writer.write(
                   encoder.encode(
                     `data: ${JSON.stringify({ type: "complete", message: fullText.trim() })}\n\n`,
@@ -675,17 +673,7 @@ export async function POST(
               if (structured.question) {
                 await writer.write(
                   encoder.encode(
-                    `data: ${JSON.stringify({
-                      type: "question_card",
-                      questionId: `setup-${Date.now()}`,
-                      question: structured.question.text,
-                      step: 1,
-                      totalSteps: 6,
-                      extensionStepsRemaining: 0,
-                      section: structured.question.section,
-                      options: structured.question.options,
-                      allowFreeText: structured.question.allowFreeText ?? true,
-                    })}\n\n`,
+                    `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText.split(delim)[0].trim()))}\n\n`,
                   ),
                 );
               }
@@ -703,11 +691,21 @@ export async function POST(
             } catch {
               await writer.write(
                 encoder.encode(
+                  `data: ${JSON.stringify({ type: "quarantine", reason: "Ollama structured block parse failed" })}\n\n`,
+                ),
+              );
+              await writer.write(
+                encoder.encode(
                   `data: ${JSON.stringify({ type: "complete", message: fullText.trim() })}\n\n`,
                 ),
               );
             }
           } else {
+            await writer.write(
+              encoder.encode(
+                `data: ${JSON.stringify({ type: "quarantine", reason: "Ollama structured block missing (no ---STRUCTURED--- delimiter)" })}\n\n`,
+              ),
+            );
             await writer.write(
               encoder.encode(
                 `data: ${JSON.stringify({ type: "complete", message: fullText.trim() })}\n\n`,
