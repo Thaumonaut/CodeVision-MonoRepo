@@ -197,6 +197,38 @@ export class RealtimeService {
           { event: "*", schema: "public", table: "feature_claims" },
           () => { void webActivityHandler(); },
         )
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "erds", filter: `project_id=eq.${this.projectId}` },
+          (payload) => {
+            const row = payload.new as { id?: string; status?: string };
+            if (row?.id && (row?.status === "draft" || row?.status === "approved")) {
+              this.bridge.postMessage({
+                type: "ERD_STATUS_UPDATE",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                erdId: row.id,
+                status: row.status as "draft" | "approved",
+              });
+            }
+          },
+        )
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "specs", filter: `project_id=eq.${this.projectId}` },
+          (payload) => {
+            const row = payload.new as { id?: string; status?: string };
+            if (row?.id && row?.status) {
+              this.bridge.postMessage({
+                type: "SPEC_STATUS_UPDATE",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                specId: row.id,
+                status: row.status as "draft" | "approved",
+              });
+            }
+          },
+        )
         .subscribe();
 
       console.log("[CodeVision] RealtimeService: subscribed to web_activity channel for project", this.projectId);

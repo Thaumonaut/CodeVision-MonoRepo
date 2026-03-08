@@ -41,6 +41,56 @@ export interface DivergenceReport {
   divergedFiles: string[];
 }
 
+// ---------------------------------------------------------------------------
+// Branch lifecycle + governed naming (T15)
+// ---------------------------------------------------------------------------
+
+export type BranchLifecycleState =
+  | "pending"
+  | "activating"
+  | "active"
+  | "reconciling"
+  | "merged"
+  | "failed";
+
+export interface BranchStateFile {
+  featureId: string;
+  branchName: string;
+  state: BranchLifecycleState;
+  updatedAt: string;
+}
+
+export interface CommitTraceMetadata {
+  orgId: string;
+  projectId: string;
+  chronicleId: string;
+  prdId: string;
+  erdId: string;
+  specId: string;
+  taskId: string;
+}
+
+export interface RebaseProposal {
+  summary: string;
+  conflictingCommits: string[];
+  proposedSteps: string[];
+}
+
+export interface BranchNameContext {
+  engineer?: string;
+  feature?: string;
+  erdId?: string;
+  specId?: string;
+  ticket?: string;
+  type?: string;
+  date?: string;
+}
+
+export interface BranchNameResolution {
+  resolved: string;
+  missingTokens: string[];
+}
+
 export type PolicyTransition =
   | "erd_spec_generation"
   | "task_start"
@@ -127,7 +177,7 @@ export interface ConsentDecision {
 // ---------------------------------------------------------------------------
 
 export interface HandoffService {
-  activateHandoff(handoffId: string): Promise<HandoffActivationResult>;
+  activateHandoff(handoffId: string, engineerName?: string): Promise<HandoffActivationResult>;
   getQueuedHandoffs(): Promise<HandoffPackageSummary[]>;
   getHandoffVersion(handoffId: string): Promise<number>;
 }
@@ -140,6 +190,25 @@ export interface GitService {
   getCurrentBranch(): Promise<string>;
   getCurrentBranchStatus(): Promise<BranchStatus>;
   detectDivergence(): Promise<DivergenceReport>;
+  transitionBranchState(
+    featureId: string,
+    newState: BranchLifecycleState,
+    branchNameOverride?: string,
+  ): Promise<void>;
+  checkDivergence(featureId: string): Promise<DivergenceReport>;
+  commitTaskFiles(
+    files: Array<{ path: string; content: string }>,
+    message: string,
+    trace: CommitTraceMetadata,
+  ): Promise<string>;
+  applyRebase(featureId: string): Promise<void>;
+  writeDecisionLog(featureId: string, entry: string): Promise<void>;
+  createGovernedBranch(
+    featureId: string,
+    context: BranchNameContext,
+    orgTemplate: string,
+    enforcePattern: boolean,
+  ): Promise<string>;
 }
 
 export interface GateContext {
@@ -178,6 +247,7 @@ export interface PlannerOutput {
 
 export interface ERDProposal {
   title: string;
+  purpose?: string;
   entities: string;
   relationships: string;
   constraints: string;
@@ -241,6 +311,10 @@ export interface FeatureSession {
   featureId: string;
   projectId: string;
   orgId: string;
+  /** Display name (e.g. from conversion wizard). */
+  name?: string;
+  /** Description (e.g. from conversion wizard). */
+  description?: string;
   currentStage: FeatureStage;
   stageStatuses: StageStatuses;
   policyProfileSnapshot: PolicyProfile;

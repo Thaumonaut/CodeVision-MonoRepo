@@ -2,7 +2,12 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { HandoffService as IHandoffService, HandoffActivationResult, GitService as IGitService } from "../types/engine.js";
+import type {
+  HandoffService as IHandoffService,
+  HandoffActivationResult,
+  GitService as IGitService,
+  BranchNameContext,
+} from "../types/engine.js";
 import type { HandoffPackageSummary } from "../types/rpc.js";
 import type { WebviewBridge } from "../host/WebviewBridge.js";
 import { ensureCVWorkspaceStructure } from "../utils/workspace.js";
@@ -124,7 +129,7 @@ export class HandoffService implements IHandoffService {
     });
   }
 
-  async activateHandoff(handoffId: string): Promise<HandoffActivationResult> {
+  async activateHandoff(handoffId: string, engineerName?: string): Promise<HandoffActivationResult> {
     if (!this.supabase) {
       const err = "Supabase client not initialized. Ensure you are signed in.";
       this.emitActivationFailed(handoffId, err);
@@ -214,9 +219,33 @@ export class HandoffService implements IHandoffService {
         });
       }
 
-      // Step 7: Always check out the target branch — version segment uses handoff_packages.version
-      // createERDBranch handles both new-branch creation and existing-branch checkout
-      const resolvedBranchName = await this.gitService.createERDBranch(featureSlug, erdId, Number(branchVersion));
+      // Step 7: Load org git settings and create branch via governed flow (template + confirmation)
+      const { data: orgGitRow } = await this.supabase
+        .from("org_git_settings")
+        .select("branch_template, enforce_pattern")
+        .eq("org_id", orgId)
+        .maybeSingle();
+
+      const branchTemplate =
+        (orgGitRow as { branch_template?: string } | null)?.branch_template ??
+        "cv/{feature}/erd-{erd-id}/v1";
+      const enforcePattern =
+        (orgGitRow as { enforce_pattern?: boolean } | null)?.enforce_pattern ?? false;
+
+      const branchContext: BranchNameContext = {
+        feature: featureSlug,
+        erdId,
+        type: "feat",
+        date: new Date().toISOString().slice(0, 10).replace(/-/g, ""),
+        ...(engineerName ? { engineer: engineerName } : {}),
+      };
+
+      const resolvedBranchName = await this.gitService.createGovernedBranch(
+        handoffId,
+        branchContext,
+        branchTemplate,
+        enforcePattern,
+      );
 
       // Step 10: Ensure .cv/ workspace structure
       await ensureCVWorkspaceStructure(workspaceRoot, handoffId);

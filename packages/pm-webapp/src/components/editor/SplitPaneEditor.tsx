@@ -87,8 +87,8 @@ export function SplitPaneEditor({
 
   const showApproveButton =
     !isReviewer &&
-    (status === 'draft' || (status === 'review' && !isReviewer)) &&
-    isChecklistComplete;
+    isChecklistComplete &&
+    (status === 'draft' || (status === 'review' && canSelfApprove));
 
   const showRetryBanner =
     status === 'approving_pending_export' &&
@@ -514,9 +514,9 @@ export function SplitPaneEditor({
             contentSnapshot={contentJson}
             currentRevision={revision}
             checklistItems={checklistItems}
-            linkedChronicleId={linkedChronicleId}
-            mode={mode}
-            reviewerComments={reviewerComments}
+            {...(linkedChronicleId !== undefined ? { linkedChronicleId } : {})}
+            {...(mode !== undefined ? { mode } : {})}
+            {...(reviewerComments !== undefined ? { reviewerComments } : {})}
             readOnly={isReviewer}
             onPatchesReceived={handlePatchesReceived}
             onChecklistUpdates={handleChecklistUpdates}

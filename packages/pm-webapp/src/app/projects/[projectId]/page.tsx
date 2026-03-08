@@ -156,6 +156,10 @@ export default async function ProjectWorkspacePage({
       tasksTotal: taskCounts.total,
       tasksDone: taskCounts.done,
       featureComplete,
+      softClaims: [],
+      erdId: null,
+      erdStatus: null,
+      specCount: 0,
     };
   });
 

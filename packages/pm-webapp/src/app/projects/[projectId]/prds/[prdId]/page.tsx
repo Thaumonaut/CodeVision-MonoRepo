@@ -117,9 +117,9 @@ export default async function PrdEditorPage({ params, searchParams }: PrdEditorP
       initialConflicts={conflicts ?? []}
       initialTitle={prd.title}
       initialStatus={prd.status}
-      linkedChronicleId={prd.chronicle_id ?? undefined}
+      {...(prd.chronicle_id ? { linkedChronicleId: prd.chronicle_id } : {})}
       availableChronicles={availableChronicles}
-      mode={mode}
+      {...(mode !== undefined ? { mode } : {})}
       orgId={prd.org_id}
       currentUserId={currentUserId}
       userRole={userRole}

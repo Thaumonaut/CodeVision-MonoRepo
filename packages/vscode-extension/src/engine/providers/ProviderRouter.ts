@@ -44,11 +44,9 @@ function parseYamlProviderConfig(content: string): PersonaConfigMap {
     if (indent === 2) {
       // Save previous persona if we have one
       if (currentPersona && currentConfig.provider && currentConfig.model) {
-        result.set(currentPersona, {
-          provider: currentConfig.provider,
-          model: currentConfig.model,
-          baseUrl: currentConfig.baseUrl,
-        });
+        const cfg: ProviderConfig = { provider: currentConfig.provider, model: currentConfig.model };
+        if (currentConfig.baseUrl) cfg.baseUrl = currentConfig.baseUrl;
+        result.set(currentPersona, cfg);
       }
       currentPersona = line.trim().replace(/:$/, "");
       currentConfig = {};
@@ -67,11 +65,9 @@ function parseYamlProviderConfig(content: string): PersonaConfigMap {
 
   // Save last persona
   if (currentPersona && currentConfig.provider && currentConfig.model) {
-    result.set(currentPersona, {
-      provider: currentConfig.provider,
-      model: currentConfig.model,
-      baseUrl: currentConfig.baseUrl,
-    });
+    const cfg: ProviderConfig = { provider: currentConfig.provider, model: currentConfig.model };
+    if (currentConfig.baseUrl) cfg.baseUrl = currentConfig.baseUrl;
+    result.set(currentPersona, cfg);
   }
 
   return result;

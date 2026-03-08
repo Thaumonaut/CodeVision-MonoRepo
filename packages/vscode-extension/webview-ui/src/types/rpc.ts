@@ -21,10 +21,23 @@ export interface ChatMessage {
   timestamp: string;
 }
 
+export interface DslBlocksCommon {
+  intent?: string;
+  constraints?: string;
+  tasks?: string;
+  acceptance?: string;
+}
+
 export interface ERDSummary {
   erdId: string;
   title: string;
   filePath: string;
+  status?: "draft" | "approved";
+  dslBlocks?: DslBlocksCommon & {
+    purpose?: string;
+    entities?: string;
+    relationships?: string;
+  };
 }
 
 export interface SpecSummary {
@@ -32,12 +45,14 @@ export interface SpecSummary {
   title: string;
   filePath: string;
   status: "draft" | "approved";
+  dslBlocks?: DslBlocksCommon;
 }
 
 export interface DashboardState {
   initialized: boolean;
   activeHandoffId: string | null;
   taskListSummary: TaskSummary[];
+  branchStatus?: { isReconciling: boolean; isDiverged: boolean };
 }
 
 export interface TaskSummary {
@@ -54,6 +69,15 @@ export interface HandoffPackageSummary {
   pmName: string;
   status: "queued" | "active" | "reconciling" | "complete";
   createdAt: string;
+}
+
+export interface BaselineFeature {
+  id: string;
+  name: string;
+  files: string[];
+  directory: string;
+  language: string;
+  entryPoints: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +246,12 @@ export interface WebActivityFeature {
   softClaims: SoftClaim[];
 }
 
+export interface OpenRouterModel {
+  id: string;
+  name: string;
+  context_length: number;
+}
+
 export interface WebActivityUpdateMessage extends HostMessageBase {
   type: "WEB_ACTIVITY_UPDATE";
   projectId: string;
@@ -233,6 +263,82 @@ export interface SoftClaimConfirmedMessage extends HostMessageBase {
   featureId: string;
   success: boolean;
   error?: string;
+}
+
+export interface OpenRouterModelsUpdateMessage extends HostMessageBase {
+  type: "OPENROUTER_MODELS_UPDATE";
+  models: OpenRouterModel[];
+  error?: string;
+}
+
+export interface RebaseProposal {
+  summary: string;
+  conflictingCommits: string[];
+  proposedSteps: string[];
+}
+
+export interface BranchNameProposalMessage extends HostMessageBase {
+  type: "BRANCH_NAME_PROPOSAL";
+  proposed: string;
+  missingTokens: string[];
+  enforcePattern: boolean;
+  enforcementError?: string;
+}
+
+export interface RequestBranchTokensMessage extends HostMessageBase {
+  type: "REQUEST_BRANCH_TOKENS";
+  missingTokens: string[];
+}
+
+export interface RebaseRequiredMessage extends HostMessageBase {
+  type: "REBASE_REQUIRED";
+  featureId: string;
+  divergedCommitCount: number;
+  divergedFiles: string[];
+}
+
+export interface RebaseProposalMessage extends HostMessageBase {
+  type: "REBASE_PROPOSAL";
+  featureId: string;
+  proposal: RebaseProposal;
+}
+
+export interface BranchStatusUpdateMessage extends HostMessageBase {
+  type: "BRANCH_STATUS_UPDATE";
+  branchStatus: { isReconciling: boolean; isDiverged: boolean };
+  error?: string;
+}
+
+export interface SpecStatusUpdateMessage extends HostMessageBase {
+  type: "SPEC_STATUS_UPDATE";
+  specId: string;
+  status: "draft" | "approved";
+}
+
+export interface ErdStatusUpdateMessage extends HostMessageBase {
+  type: "ERD_STATUS_UPDATE";
+  erdId: string;
+  status: "draft" | "approved";
+}
+
+export interface ShowWelcomeStateMessage extends HostMessageBase {
+  type: "SHOW_WELCOME_STATE";
+}
+
+export interface ScanProgressMessage extends HostMessageBase {
+  type: "SCAN_PROGRESS";
+  filesIndexed: number;
+  featuresDetected: number;
+}
+
+export interface ScanCompleteMessage extends HostMessageBase {
+  type: "SCAN_COMPLETE";
+  features: BaselineFeature[];
+}
+
+export interface ScaffoldCompleteMessage extends HostMessageBase {
+  type: "SCAFFOLD_COMPLETE";
+  featureId?: string;
 }
 
 export type HostToWebviewMessage =
@@ -256,7 +362,19 @@ export type HostToWebviewMessage =
   | SyncStartedMessage
   | SyncCompletedMessage
   | WebActivityUpdateMessage
-  | SoftClaimConfirmedMessage;
+  | SoftClaimConfirmedMessage
+  | OpenRouterModelsUpdateMessage
+  | BranchNameProposalMessage
+  | RequestBranchTokensMessage
+  | RebaseRequiredMessage
+  | RebaseProposalMessage
+  | BranchStatusUpdateMessage
+  | SpecStatusUpdateMessage
+  | ErdStatusUpdateMessage
+  | ShowWelcomeStateMessage
+  | ScanProgressMessage
+  | ScanCompleteMessage
+  | ScaffoldCompleteMessage;
 
 // ---------------------------------------------------------------------------
 // Webview → Host messages
@@ -322,6 +440,23 @@ export interface ReturnToPlanningMessage extends WebviewMessageBase {
   reason: string;
 }
 
+export interface RequestSpecChangesMessage extends WebviewMessageBase {
+  type: "REQUEST_SPEC_CHANGES";
+  specId: string;
+  reason: string;
+}
+
+export interface ApproveErdMessage extends WebviewMessageBase {
+  type: "APPROVE_ERD";
+  erdId: string;
+}
+
+export interface RequestErdChangesMessage extends WebviewMessageBase {
+  type: "REQUEST_ERD_CHANGES";
+  erdId: string;
+  reason: string;
+}
+
 export interface NewFeatureRequestedMessage extends WebviewMessageBase {
   type: "NEW_FEATURE_REQUESTED";
 }
@@ -360,6 +495,64 @@ export interface SoftClaimFeatureMessage extends WebviewMessageBase {
   action: "claim" | "clear";
 }
 
+export interface GetOpenRouterModelsMessage extends WebviewMessageBase {
+  type: "GET_OPENROUTER_MODELS";
+}
+
+export interface OpenProviderKeyPageMessage extends WebviewMessageBase {
+  type: "OPEN_PROVIDER_KEY_PAGE";
+  provider: "anthropic" | "openai" | "openrouter";
+}
+
+export interface BranchTokenValuesMessage extends WebviewMessageBase {
+  type: "BRANCH_TOKEN_VALUES";
+  values: Record<string, string>;
+}
+
+export interface ConfirmBranchNameMessage extends WebviewMessageBase {
+  type: "CONFIRM_BRANCH_NAME";
+  confirmedName: string;
+}
+
+export interface CancelBranchNameConfirmationMessage extends WebviewMessageBase {
+  type: "CANCEL_BRANCH_NAME_CONFIRMATION";
+}
+
+export interface ResolveRebaseMessage extends WebviewMessageBase {
+  type: "RESOLVE_REBASE";
+  featureId: string;
+}
+
+export interface ApplyRebaseMessage extends WebviewMessageBase {
+  type: "APPLY_REBASE";
+  featureId: string;
+}
+
+export interface InitGreenfieldMessage extends WebviewMessageBase {
+  type: "INIT_GREENFIELD";
+}
+
+export interface StartRepoScanMessage extends WebviewMessageBase {
+  type: "START_REPO_SCAN";
+}
+
+export interface ConvertToManagedMessage extends WebviewMessageBase {
+  type: "CONVERT_TO_MANAGED";
+  featureId: string;
+  name: string;
+  description: string;
+  policyProfile: "strict" | "balanced" | "relaxed";
+}
+
+export interface CommitApprovedTaskMessage extends WebviewMessageBase {
+  type: "COMMIT_APPROVED_TASK";
+  sessionId: string;
+  specId: string;
+  taskId: string;
+  files: Array<{ path: string; content: string }>;
+  baseMessage: string;
+}
+
 export type WebviewToHostMessage =
   | ActivateHandoffMessage
   | ConfirmReconciliationMessage
@@ -371,10 +564,24 @@ export type WebviewToHostMessage =
   | GenerateArtifactsMessage
   | ApproveSpecMessage
   | ReturnToPlanningMessage
+  | RequestSpecChangesMessage
+  | ApproveErdMessage
+  | RequestErdChangesMessage
   | NewFeatureRequestedMessage
   | AdvanceStageMessage
   | SelectStageMessage
   | SelectStageSubthreadMessage
   | ResolveSyncConflictMessage
   | TriggerSyncMessage
-  | SoftClaimFeatureMessage;
+  | SoftClaimFeatureMessage
+  | GetOpenRouterModelsMessage
+  | OpenProviderKeyPageMessage
+  | BranchTokenValuesMessage
+  | ConfirmBranchNameMessage
+  | CancelBranchNameConfirmationMessage
+  | ResolveRebaseMessage
+  | ApplyRebaseMessage
+  | InitGreenfieldMessage
+  | StartRepoScanMessage
+  | ConvertToManagedMessage
+  | CommitApprovedTaskMessage;

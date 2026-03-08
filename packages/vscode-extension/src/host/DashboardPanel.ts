@@ -36,6 +36,13 @@ export class DashboardPanel {
         timestamp: Date.now(),
         dashboardState: initialState,
       });
+      if (!initialState.initialized) {
+        this.bridge.postMessage({
+          type: "SHOW_WELCOME_STATE",
+          requestId: crypto.randomUUID(),
+          timestamp: Date.now(),
+        });
+      }
     }, 100);
 
     // Register bridge handlers; disposables are tracked so they are cleaned
@@ -140,6 +147,13 @@ export class MissionDashboardViewProvider implements vscode.WebviewViewProvider 
         timestamp: Date.now(),
         dashboardState: this.initialState,
       });
+      if (!this.initialState.initialized) {
+        bridge.postMessage({
+          type: "SHOW_WELCOME_STATE",
+          requestId: crypto.randomUUID(),
+          timestamp: Date.now(),
+        });
+      }
     }, 100);
 
     const bridgeDisposables = this.onSetupBridge(bridge);

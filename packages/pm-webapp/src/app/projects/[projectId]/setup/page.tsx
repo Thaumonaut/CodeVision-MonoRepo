@@ -41,11 +41,11 @@ export default async function ProjectSetupPage({
     <SetupClient
       projectId={projectId}
       orgId={project.org_id}
-      initialDescription={initialDescription}
-      initialBrief={projectContext?.brief ?? undefined}
-      initialConstitution={projectContext?.constitution ?? undefined}
+      {...(initialDescription !== undefined ? { initialDescription } : {})}
+      {...(projectContext?.brief != null ? { initialBrief: projectContext.brief as string } : {})}
+      {...(projectContext?.constitution != null ? { initialConstitution: projectContext.constitution as Record<string, string> } : {})}
       initialTechStack={
-        Array.isArray(projectContext?.tech_stack) ? projectContext.tech_stack : []
+        Array.isArray(projectContext?.tech_stack) ? projectContext.tech_stack as string[] : []
       }
     />
   );

@@ -111,7 +111,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     if (!name?.trim()) return;
     const description = (formData.get("description") as string) ?? undefined;
     const setupRaw = formData.get("setup");
-    const setup = setupRaw === "true" || setupRaw === true;
+    const setup = setupRaw === "true";
     await createProject(orgId, name.trim(), description, setup);
   }
 

@@ -11,7 +11,13 @@ export default async function SettingsLayout({
 
   const tabs = [
     { href: "/settings/team", label: "Team" },
-    ...(isAdmin ? [{ href: "/settings/policy", label: "Policy" }, { href: "/settings/ai", label: "AI" }] : []),
+    ...(isAdmin
+      ? [
+          { href: "/settings/policy", label: "Policy" },
+          { href: "/settings/ai", label: "AI" },
+          { href: "/settings/git", label: "Git" },
+        ]
+      : []),
     { href: "/settings/account", label: "Account" },
   ];
 

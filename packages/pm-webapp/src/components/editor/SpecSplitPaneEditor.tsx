@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 
 interface InitialSpec {
@@ -43,6 +43,27 @@ export function SpecSplitPaneEditor({
   const [approveError, setApproveError] = useState<string | null>(null);
   const [isReturning, setIsReturning] = useState(false);
   const [returnError, setReturnError] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function handleContentChange(value: string) {
+    setSpecContent(value);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    setSaveStatus('saving');
+    saveTimerRef.current = setTimeout(async () => {
+      try {
+        await fetch(`/api/documents/${initialSpec.id}/save-content`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ artifactType: 'spec', content: value }),
+        });
+        setSaveStatus('saved');
+        setTimeout(() => setSaveStatus('idle'), 2000);
+      } catch {
+        setSaveStatus('idle');
+      }
+    }, 800);
+  }
 
   async function handleApprove() {
     setIsApproving(true);
@@ -109,7 +130,6 @@ export function SpecSplitPaneEditor({
             </a>
             {' / Spec'}
           </span>
-          <StatusBadge status={specStatus} />
         </div>
         <div className="flex items-center gap-2">
           {(specStatus === 'draft' || specStatus === 'review') && (
@@ -144,11 +164,17 @@ export function SpecSplitPaneEditor({
           <p className="text-xs font-semibold text-white/40 uppercase tracking-widest">Spec</p>
           <span className="text-xs text-white/60 truncate">{specTitle}</span>
           <StatusBadge status={specStatus} />
+          {saveStatus === 'saving' && (
+            <span className="text-xs text-white/30 ml-auto">Saving…</span>
+          )}
+          {saveStatus === 'saved' && (
+            <span className="text-xs text-green-500/60 ml-auto">Saved</span>
+          )}
         </div>
 
         <textarea
           value={specContent}
-          onChange={e => setSpecContent(e.target.value)}
+          onChange={e => handleContentChange(e.target.value)}
           placeholder="Spec content…"
           className="flex-1 bg-transparent text-xs text-white/80 font-mono p-4 resize-none focus:outline-none placeholder-white/20"
           spellCheck={false}

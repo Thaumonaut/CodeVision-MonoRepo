@@ -1,9 +1,5 @@
-import type { WebviewToHostMessage } from "../types/rpc.js";
+import type { InitGreenfieldMessage, StartRepoScanMessage } from "../types/rpc.js";
 import { vscodeApi } from "../vscodeApi.js";
-
-function postMsg(msg: WebviewToHostMessage) {
-  vscodeApi.postMessage(msg);
-}
 
 export function WelcomeState() {
   return (
@@ -32,33 +28,31 @@ export function WelcomeState() {
           <button
             style={styles.card}
             onClick={() =>
-              postMsg({
-                type: "ACTIVATE_HANDOFF",
+              vscodeApi.postMessage({
+                type: "INIT_GREENFIELD",
                 requestId: crypto.randomUUID(),
                 timestamp: Date.now(),
-                handoffId: "",
-              })
+              } satisfies InitGreenfieldMessage)
             }
           >
             <span style={styles.cardIcon}>✦</span>
             <span style={styles.cardTitle}>Start a New Project</span>
-            <span style={styles.cardDesc}>Ingest a PM handoff package and scaffold the workspace</span>
+            <span style={styles.cardDesc}>Create a new CodeVision workspace and begin the AI-assisted planning pipeline</span>
           </button>
 
           <button
             style={styles.card}
             onClick={() =>
-              postMsg({
-                type: "ACTIVATE_HANDOFF",
+              vscodeApi.postMessage({
+                type: "START_REPO_SCAN",
                 requestId: crypto.randomUUID(),
                 timestamp: Date.now(),
-                handoffId: "existing",
-              })
+              } satisfies StartRepoScanMessage)
             }
           >
             <span style={styles.cardIcon}>⬡</span>
             <span style={styles.cardTitle}>Attach to Existing Repo</span>
-            <span style={styles.cardDesc}>Connect CodeVision to an already-initialized repository</span>
+            <span style={styles.cardDesc}>Scan the repository and convert detected feature groups to managed features</span>
           </button>
         </div>
       </div>

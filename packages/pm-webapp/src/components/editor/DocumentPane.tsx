@@ -228,7 +228,7 @@ export function DocumentPane({
                 <span className="text-white/30">○</span>
               )}
               <span className={item.complete ? 'text-white/70' : 'text-white/30'}>
-                {item.item}
+                {item.label ?? item.item}
               </span>
             </div>
           ))}

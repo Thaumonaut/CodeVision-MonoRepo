@@ -265,7 +265,7 @@ type SetupStructuredBlock = {
   tech_stack?: string[];
 };
 
-function buildQuestionCardPayload(structured: SetupStructuredBlock, fullText: string): Record<string, unknown> {
+function buildQuestionCardPayload(structured: SetupStructuredBlock): Record<string, unknown> {
   const q = structured.question!;
   return {
     type: "question_card",
@@ -436,7 +436,7 @@ export async function POST(
                     if (structured.question) {
                       await writer.write(
                         encoder.encode(
-                          `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
+                          `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
                         ),
                       );
                     }
@@ -476,7 +476,7 @@ export async function POST(
                 if (structured.question) {
                   await writer.write(
                     encoder.encode(
-                      `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
+                      `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
                     ),
                   );
                 }
@@ -545,7 +545,7 @@ export async function POST(
                     if (structured.question) {
                       await writer.write(
                         encoder.encode(
-                          `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
+                          `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
                         ),
                       );
                     }
@@ -585,7 +585,7 @@ export async function POST(
                 if (structured.question) {
                   await writer.write(
                     encoder.encode(
-                      `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText))}\n\n`,
+                      `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
                     ),
                   );
                 }
@@ -673,7 +673,7 @@ export async function POST(
               if (structured.question) {
                 await writer.write(
                   encoder.encode(
-                    `data: ${JSON.stringify(buildQuestionCardPayload(structured, fullText.split(delim)[0].trim()))}\n\n`,
+                    `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
                   ),
                 );
               }

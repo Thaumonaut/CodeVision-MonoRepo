@@ -79,7 +79,7 @@ export function SetupClient({
         if (typeof data.constitution === "string" && data.constitution) {
           setConstitution((c) => ({ ...c, architectural: data.constitution as string }));
         } else if (typeof data.constitution === "object") {
-          setConstitution((c) => ({ ...c, ...data.constitution }));
+          setConstitution((c) => ({ ...c, ...(data.constitution as Record<string, string>) }));
         }
       }
       if (Array.isArray(data.tech_stack) && data.tech_stack.length > 0)

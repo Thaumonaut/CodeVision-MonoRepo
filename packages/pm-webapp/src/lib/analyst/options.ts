@@ -1,32 +1,27 @@
 import type { QuestionCardOption } from '@/lib/types';
 
-/** Predefined option templates for Chronicle sections that use fixed choice sets. */
+/** Predefined option templates for Chronicle sections that use fixed choice sets. Must match ticket-locked schema in supabase/functions/_shared/section-options.ts. */
 export const SECTION_OPTION_TEMPLATES: {
   persona: QuestionCardOption[];
   entryPoint: QuestionCardOption[];
   failureModes: QuestionCardOption[];
 } = {
   persona: [
-    { id: 'end-user', label: 'End user / customer', value: 'end-user' },
-    { id: 'internal-ops', label: 'Internal operations', value: 'internal-ops' },
-    { id: 'admin', label: 'Admin / power user', value: 'admin' },
-    { id: 'developer', label: 'Developer / technical', value: 'developer' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
+    { id: 'end-user', label: 'End user of the product', value: 'end-user' },
+    { id: 'admin', label: 'Admin / internal operator', value: 'admin' },
+    { id: 'external-partner', label: 'External partner / API consumer', value: 'external-partner' },
+    { id: 'custom', label: 'Custom persona', value: 'custom' },
   ],
   entryPoint: [
-    { id: 'landing', label: 'Landing / home', value: 'landing' },
+    { id: 'notification', label: 'Push notification or email', value: 'notification' },
+    { id: 'direct-nav', label: 'Direct navigation / bookmark', value: 'direct-nav' },
+    { id: 'in-app-trigger', label: 'In-app trigger or CTA', value: 'in-app-trigger' },
     { id: 'search', label: 'Search or discovery', value: 'search' },
-    { id: 'notification', label: 'Notification / email', value: 'notification' },
-    { id: 'direct-link', label: 'Direct link / deep link', value: 'direct-link' },
-    { id: 'dashboard', label: 'Dashboard or menu', value: 'dashboard' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
   ],
   failureModes: [
-    { id: 'network', label: 'Network / connectivity', value: 'network' },
-    { id: 'validation', label: 'Validation / invalid input', value: 'validation' },
-    { id: 'permissions', label: 'Permissions / access denied', value: 'permissions' },
-    { id: 'timeout', label: 'Timeout / slow response', value: 'timeout' },
-    { id: 'conflict', label: 'Conflict / concurrent edit', value: 'conflict' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
+    { id: 'network-error', label: 'Network/connectivity failure', value: 'network-error' },
+    { id: 'validation-error', label: 'Validation or input error', value: 'validation-error' },
+    { id: 'permission-error', label: 'Permission denied', value: 'permission-error' },
+    { id: 'data-missing', label: 'Required data missing', value: 'data-missing' },
   ],
 };

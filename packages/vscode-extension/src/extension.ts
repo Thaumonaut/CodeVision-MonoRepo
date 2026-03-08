@@ -8,7 +8,8 @@ import { DashboardPanel, MissionDashboardViewProvider } from "./host/DashboardPa
 import type { BridgeSetupCallback } from "./host/DashboardPanel.js";
 import { RealtimeService } from "./host/RealtimeService.js";
 import { Engine } from "./engine/index.js";
-import { isCVWorkspace } from "./utils/workspace.js";
+import { isCVWorkspace, createCVScaffold } from "./utils/workspace.js";
+import { RepoScanner } from "./engine/RepoScanner.js";
 import type { DashboardState, SyncConflictArtifact } from "./types/rpc.js";
 import type { FeatureStage, PolicyProfile } from "./types/engine.js";
 
@@ -136,13 +137,67 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     engine.handoffService.setBridge(bridge);
     // Wire the bridge into SyncService so it can push sync events to the webview.
     engine.syncService.setBridge(bridge);
+    bridge.setGitService(engine.gitService);
+    bridge.setAiRouter(engine.aiRouter);
+
+    // Branch governance: confirmation handshake so activation blocks until user confirms branch name.
+    type BranchConfirmationResult =
+      | { confirmedName: string; tokenValues?: Record<string, string> }
+      | { cancelled: true };
+    let pendingBranchResolve: ((result: BranchConfirmationResult) => void) | null = null;
+    let pendingBranchProposed = "";
+    engine.gitService.setBranchNameConfirmationHandler(async (proposal) => {
+      pendingBranchProposed = proposal.proposed;
+      return new Promise<BranchConfirmationResult>((resolve) => {
+        pendingBranchResolve = (result) => {
+          pendingBranchResolve = null;
+          resolve(result);
+        };
+        if (proposal.missingTokens.length > 0) {
+          bridge.postMessage({
+            type: "REQUEST_BRANCH_TOKENS",
+            requestId: crypto.randomUUID(),
+            timestamp: Date.now(),
+            missingTokens: proposal.missingTokens,
+          });
+        }
+        bridge.postMessage({
+          type: "BRANCH_NAME_PROPOSAL",
+          requestId: crypto.randomUUID(),
+          timestamp: Date.now(),
+          proposed: proposal.proposed,
+          missingTokens: proposal.missingTokens,
+          enforcePattern: proposal.enforcePattern,
+          ...(proposal.enforcementError !== undefined ? { enforcementError: proposal.enforcementError } : {}),
+        });
+      });
+    });
 
     const msgDisposable = bridge.onMessage(async (msg) => {
       switch (msg.type) {
+        case "CONFIRM_BRANCH_NAME": {
+          if (pendingBranchResolve) {
+            pendingBranchResolve({ confirmedName: msg.confirmedName });
+          }
+          break;
+        }
+        case "BRANCH_TOKEN_VALUES": {
+          if (pendingBranchResolve) {
+            pendingBranchResolve({ confirmedName: pendingBranchProposed, tokenValues: msg.values });
+          }
+          break;
+        }
+        case "CANCEL_BRANCH_NAME_CONFIRMATION": {
+          if (pendingBranchResolve) {
+            pendingBranchResolve({ cancelled: true });
+          }
+          break;
+        }
         case "ACTIVATE_HANDOFF": {
           console.log(`[CodeVision] ACTIVATE_HANDOFF: ${msg.handoffId}`);
           try {
-            const result = await engine.handoffService.activateHandoff(msg.handoffId);
+            const engineerName = bridge.getEngineerName?.() ?? undefined;
+            const result = await engine.handoffService.activateHandoff(msg.handoffId, engineerName);
             if (result.success) {
               try {
                 await engine.sessionOrchestrator.startHandoffSession(msg.handoffId, bridge);
@@ -186,6 +241,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           console.log("[CodeVision] SYNC_HANDOFFS");
           try {
             const packages = await engine.handoffService.getQueuedHandoffs();
+            // If triggered from WelcomeState, mark initialized so DashboardShell renders.
+            if (!initialized) {
+              bridge.postMessage({
+                type: "STATE_UPDATE",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                dashboardState: { initialized: true, activeHandoffId: null, taskListSummary: [] },
+              });
+            }
             bridge.postMessage({
               type: "HANDOFF_QUEUE_UPDATE",
               requestId: crypto.randomUUID(),
@@ -288,7 +352,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               provider,
               model,
               hasKey,
-              baseUrl,
+              ...(baseUrl !== undefined ? { baseUrl } : {}),
               personaOverrides,
             });
           } catch (err) {
@@ -324,9 +388,116 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const cfg = vscode.workspace.getConfiguration("codevision");
             const projectId = cfg.get<string>("projectId") ?? "";
             const orgId = cfg.get<string>("orgId") ?? "";
+            // If the workspace was uninitialized (WelcomeState), mark it initialized
+            // so DashboardShell mounts before FEATURE_SESSION_STARTED arrives.
+            if (!initialized) {
+              bridge.postMessage({
+                type: "STATE_UPDATE",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                dashboardState: { initialized: true, activeHandoffId: null, taskListSummary: [] },
+              });
+            }
             await engine.sessionOrchestrator.createNewFeatureSession(projectId, orgId, bridge);
           } catch (err) {
             console.error("[CodeVision] createNewFeatureSession error:", err);
+          }
+          break;
+        }
+        case "INIT_GREENFIELD": {
+          console.log("[CodeVision] INIT_GREENFIELD");
+          try {
+            await createCVScaffold(workspaceRoot);
+            bridge.postMessage({
+              type: "STATE_UPDATE",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              dashboardState: { initialized: true, activeHandoffId: null, taskListSummary: [] },
+            });
+            const cfg = vscode.workspace.getConfiguration("codevision");
+            const projectId = cfg.get<string>("projectId") ?? "";
+            const orgId = cfg.get<string>("orgId") ?? "";
+            await engine.sessionOrchestrator.createNewFeatureSession(projectId, orgId, bridge);
+            bridge.postMessage({
+              type: "SCAFFOLD_COMPLETE",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+            });
+          } catch (err) {
+            console.error("[CodeVision] INIT_GREENFIELD error:", err);
+          }
+          break;
+        }
+        case "START_REPO_SCAN": {
+          console.log("[CodeVision] START_REPO_SCAN");
+          try {
+            bridge.postMessage({
+              type: "STATE_UPDATE",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              dashboardState: { initialized: true, activeHandoffId: null, taskListSummary: [] },
+            });
+            const scanner = new RepoScanner(workspaceRoot, (filesIndexed, featuresDetected) => {
+              bridge.postMessage({
+                type: "SCAN_PROGRESS",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                filesIndexed,
+                featuresDetected,
+              });
+            });
+            const features = await scanner.scan();
+            bridge.postMessage({
+              type: "SCAN_COMPLETE",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              features,
+            });
+          } catch (err) {
+            console.error("[CodeVision] START_REPO_SCAN error:", err);
+          }
+          break;
+        }
+        case "CONVERT_TO_MANAGED": {
+          console.log("[CodeVision] CONVERT_TO_MANAGED:", msg.featureId);
+          try {
+            await createCVScaffold(workspaceRoot, msg.featureId);
+            const cfg = vscode.workspace.getConfiguration("codevision");
+            const projectId = cfg.get<string>("projectId") ?? "";
+            const orgId = cfg.get<string>("orgId") ?? "";
+            const meta = await engine.localFeatureStore.readMeta(msg.featureId);
+            meta.policyProfileSnapshot = msg.policyProfile as PolicyProfile;
+            meta.projectId = projectId;
+            meta.orgId = orgId;
+            meta.name = msg.name;
+            meta.description = msg.description;
+            await engine.localFeatureStore.writeMeta(msg.featureId, meta);
+            const configPath = path.join(workspaceRoot, ".cv", "config.yaml");
+            let existingContent = "";
+            try {
+              existingContent = await fs.readFile(configPath, "utf-8");
+            } catch {
+              // no config yet
+            }
+            if (existingContent) {
+              const lines = existingContent.split("\n");
+              const policyIdx = lines.findIndex((l) => /^\s*policy_profile\s*:/.test(l.trimStart()));
+              if (policyIdx >= 0) {
+                lines[policyIdx] = lines[policyIdx].replace(/policy_profile\s*:\s*\S+/, `policy_profile: ${msg.policyProfile}`);
+                await fs.writeFile(configPath, lines.join("\n"), "utf-8");
+              } else {
+                await fs.writeFile(configPath, existingContent.trimEnd() + `\npolicy_profile: ${msg.policyProfile}\n`, "utf-8");
+              }
+            }
+            bridge.postMessage({
+              type: "SCAFFOLD_COMPLETE",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              featureId: msg.featureId,
+            });
+            await engine.sessionOrchestrator.openConvertedFeatureSession(msg.featureId, bridge);
+          } catch (err) {
+            console.error("[CodeVision] CONVERT_TO_MANAGED error:", err);
           }
           break;
         }
@@ -349,6 +520,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             await engine.sessionOrchestrator.handleAdvanceStage(msg.sessionId, bridge);
           } catch (err) {
             console.error("[CodeVision] handleAdvanceStage error:", err);
+          }
+          break;
+        }
+        case "COMMIT_APPROVED_TASK": {
+          console.log(`[CodeVision] COMMIT_APPROVED_TASK: session=${msg.sessionId} specId=${msg.specId} taskId=${msg.taskId}`);
+          try {
+            await engine.sessionOrchestrator.commitApprovedTaskFiles(
+              msg.sessionId,
+              msg.specId,
+              msg.taskId,
+              msg.files,
+              msg.baseMessage,
+            );
+          } catch (err) {
+            console.error("[CodeVision] commitApprovedTaskFiles error:", err);
           }
           break;
         }
@@ -400,17 +586,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                       .from("specs")
                       .select("id, status")
                       .eq("handoff_id", session.handoffId);
-                    const allApproved =
+                    const allSpecsApproved =
                       (specs ?? []).length > 0 &&
                       (specs ?? []).every(s => (s as Record<string, unknown>)["status"] === "approved");
-                    if (allApproved) {
-                      bridge.postMessage({
-                        type: "PLANNING_MESSAGE",
-                        requestId: crypto.randomUUID(),
-                        timestamp: Date.now(),
-                        role: "ai",
-                        content: "All specs approved — transitioning to implementation planning.",
-                      });
+                    if (allSpecsApproved) {
+                      const { data: erds } = await tempClient
+                        .from("erds")
+                        .select("id, status")
+                        .eq("handoff_id", session.handoffId);
+                      const allErdsApproved =
+                        (erds ?? []).length === 0 ||
+                        (erds ?? []).every(e => (e as Record<string, unknown>)["status"] === "approved");
+                      if (allErdsApproved) {
+                        bridge.postMessage({
+                          type: "PLANNING_MESSAGE",
+                          requestId: crypto.randomUUID(),
+                          timestamp: Date.now(),
+                          role: "ai",
+                          content: "All ERD and specs approved — ready to generate tasks.",
+                        });
+                        // Keep current session context; advance to implementation planning readiness (no new feature session).
+                      }
                     }
                   }
                 }
@@ -421,19 +617,101 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
           break;
         }
+        case "APPROVE_ERD": {
+          console.log(`[CodeVision] APPROVE_ERD: erdId=${msg.erdId}`);
+          try {
+            const initialToken = await secretStorage.getSupabaseToken();
+            if (initialToken) {
+              const { createClient } = await import("@supabase/supabase-js");
+              const cfg = vscode.workspace.getConfiguration("codevision");
+              const url = cfg.get<string>("supabaseUrl") ?? "";
+              const anonKey = cfg.get<string>("supabaseAnonKey") ?? "";
+              if (url && anonKey) {
+                const tempClient = createClient(url, anonKey, {
+                  global: { headers: { Authorization: `Bearer ${initialToken}` } },
+                });
+                await tempClient
+                  .from("erds")
+                  .update({ status: "approved" })
+                  .eq("id", msg.erdId);
+
+                const sessionId = engine.planningSessionService.getActiveSessionId();
+                if (sessionId) {
+                  const session = engine.planningSessionService.getSession(sessionId);
+                  if (session) {
+                    const { data: specs } = await tempClient
+                      .from("specs")
+                      .select("id, status")
+                      .eq("handoff_id", session.handoffId);
+                    const { data: erds } = await tempClient
+                      .from("erds")
+                      .select("id, status")
+                      .eq("handoff_id", session.handoffId);
+                    const allSpecsApproved =
+                      (specs ?? []).length > 0 &&
+                      (specs ?? []).every(s => (s as Record<string, unknown>)["status"] === "approved");
+                    const allErdsApproved =
+                      (erds ?? []).length > 0 &&
+                      (erds ?? []).every(e => (e as Record<string, unknown>)["status"] === "approved");
+                    if (allSpecsApproved && allErdsApproved) {
+                      bridge.postMessage({
+                        type: "PLANNING_MESSAGE",
+                        requestId: crypto.randomUUID(),
+                        timestamp: Date.now(),
+                        role: "ai",
+                        content: "All ERD and specs approved — ready to generate tasks.",
+                      });
+                      // Keep current session context; advance to implementation planning readiness (no new feature session).
+                    }
+                  }
+                }
+              }
+            }
+          } catch (err) {
+            console.error("[CodeVision] APPROVE_ERD error:", err);
+          }
+          break;
+        }
+        case "REQUEST_ERD_CHANGES": {
+          console.log(`[CodeVision] REQUEST_ERD_CHANGES: erdId=${msg.erdId}`);
+          try {
+            const sessionId = engine.planningSessionService.getActiveSessionId();
+            if (sessionId) {
+              await engine.planningSessionService.restartDplForSession(sessionId, bridge);
+              await engine.sessionOrchestrator.sendPlanningMessage(
+                sessionId,
+                `[RETURN TO PLANNING] ERD "${msg.erdId}" returned: ${msg.reason}. Restart DPL from intent phase.`,
+                bridge,
+              );
+            }
+          } catch (err) {
+            console.error("[CodeVision] REQUEST_ERD_CHANGES error:", err);
+          }
+          break;
+        }
+        case "REQUEST_SPEC_CHANGES": {
+          console.log(`[CodeVision] REQUEST_SPEC_CHANGES: specId=${msg.specId}`);
+          try {
+            const sessionId = engine.planningSessionService.getActiveSessionId();
+            if (sessionId) {
+              await engine.planningSessionService.restartDplForSession(sessionId, bridge);
+              await engine.sessionOrchestrator.sendPlanningMessage(
+                sessionId,
+                `[RETURN TO PLANNING] Spec "${msg.specId}" was returned with the following reason: ${msg.reason}. Please re-enter the planning loop and address this feedback.`,
+                bridge,
+              );
+            }
+          } catch (err) {
+            console.error("[CodeVision] REQUEST_SPEC_CHANGES error:", err);
+          }
+          break;
+        }
         case "RETURN_TO_PLANNING": {
           console.log(`[CodeVision] RETURN_TO_PLANNING: specId=${msg.specId}`);
           try {
             const sessionId = engine.planningSessionService.getActiveSessionId();
             if (sessionId) {
-              bridge.postMessage({
-                type: "DPL_GATE_STATE",
-                requestId: crypto.randomUUID(),
-                timestamp: Date.now(),
-                canGenerate: false,
-                blockedReason: "Returned to planning for revision",
-                requiresAcknowledgment: false,
-              });
+              await engine.planningSessionService.restartDplForSession(sessionId, bridge);
               await engine.sessionOrchestrator.sendPlanningMessage(
                 sessionId,
                 `[RETURN TO PLANNING] Spec "${msg.specId}" was returned with the following reason: ${msg.reason}. Please re-enter the planning loop and address this feedback.`,
@@ -523,6 +801,59 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               success: false,
               error: String(err),
             });
+          }
+          break;
+        }
+        case "GET_OPENROUTER_MODELS": {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          try {
+            const response = await fetch("https://openrouter.ai/api/v1/models", {
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+            if (!response.ok) {
+              throw new Error(`OpenRouter models fetch failed: ${response.status}`);
+            }
+            const json = await response.json();
+            const data = (json as { data: unknown[] }).data;
+            const arr = Array.isArray(data) ? data : [];
+            const models = arr
+              .map((entry: { id?: string; name?: string; context_length?: number }) => ({
+                id: String(entry?.id ?? ""),
+                name: String(entry?.name ?? ""),
+                context_length: Number(entry?.context_length ?? 0),
+              }))
+              .filter((m) => m.id && m.name)
+              .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+              .slice(0, 500);
+            bridge.postMessage({
+              type: "OPENROUTER_MODELS_UPDATE",
+              requestId: msg.requestId,
+              timestamp: Date.now(),
+              models,
+            });
+          } catch (err) {
+            clearTimeout(timer);
+            bridge.postMessage({
+              type: "OPENROUTER_MODELS_UPDATE",
+              requestId: msg.requestId,
+              timestamp: Date.now(),
+              models: [],
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          break;
+        }
+        case "OPEN_PROVIDER_KEY_PAGE": {
+          const PROVIDER_KEY_URLS: Record<string, string> = {
+            anthropic: "https://console.anthropic.com/",
+            openai: "https://platform.openai.com/api-keys",
+            openrouter: "https://openrouter.ai/keys",
+          };
+          const url = PROVIDER_KEY_URLS[msg.provider];
+          if (url) {
+            void vscode.env.openExternal(vscode.Uri.parse(url));
           }
           break;
         }

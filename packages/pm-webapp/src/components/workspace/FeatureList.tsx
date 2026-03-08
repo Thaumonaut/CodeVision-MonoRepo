@@ -3,7 +3,7 @@
 import { useState, useTransition } from 'react';
 import type { FeatureHandoffStatus } from '@/lib/types';
 import { StatusBadge } from '@/components/ui/StatusBadge';
-import { sendToEngineering } from '@/app/projects/[projectId]/actions';
+import { sendToEngineering, createDocument } from '@/app/projects/[projectId]/actions';
 import { EngineeringStatusPanel } from './EngineeringStatusPanel';
 
 interface FeatureListProps {
@@ -188,7 +188,17 @@ export function FeatureList({ features, projectId, orgId }: FeatureListProps) {
     <div className="p-6 space-y-4">
       <h2 className="text-sm font-semibold text-white/60 uppercase tracking-widest mb-6">Features</h2>
       {featureStates.length === 0 && (
-        <p className="text-white/30 text-sm">No chronicles yet. Create a Chronicle to define a feature.</p>
+        <div className="text-center py-16 space-y-4">
+          <p className="text-white/30 text-sm">No features yet.</p>
+          <p className="text-white/20 text-xs">Create a Chronicle to define your first feature.</p>
+          <button
+            type="button"
+            onClick={() => void createDocument(projectId, 'chronicle')}
+            className="px-4 py-2 text-xs font-medium rounded-lg bg-purple-900/40 border border-purple-600 text-purple-300 hover:bg-purple-800/50 transition-colors"
+          >
+            + New Chronicle
+          </button>
+        </div>
       )}
       {featureStates.map(f => {
         const disabledReason = getDisabledReason(f);

@@ -35,6 +35,7 @@ export function SpecHubClient({
   latestJob: initialJob,
 }: SpecHubClientProps) {
   const [specs, setSpecs] = useState(initialSpecs);
+  const [approvingSpecId, setApprovingSpecId] = useState<string | null>(null);
   const [job, setJob] = useState<JobState | null>(
     initialJob ? { id: initialJob.id, status: initialJob.status, error_message: initialJob.errorMessage } : null,
   );
@@ -56,7 +57,7 @@ export function SpecHubClient({
             table: 'ai_generation_jobs',
             filter: `id=eq.${jobId}`,
           },
-          (payload) => {
+          async (payload) => {
             const updated = payload.new as AiGenerationJob;
             setJob({
               id: updated.id,
@@ -64,8 +65,12 @@ export function SpecHubClient({
               error_message: updated.error_message,
             });
             if (updated.status === 'succeeded') {
-              setSpecs(prev => [...prev]);
-              window.location.reload();
+              const { data: newSpecs } = await supabase
+                .from('specs')
+                .select('id, title, status')
+                .eq('erd_id', erdId)
+                .order('created_at', { ascending: false });
+              if (newSpecs) setSpecs(newSpecs);
             }
           },
         )
@@ -75,7 +80,7 @@ export function SpecHubClient({
         void supabase.removeChannel(channel);
       };
     },
-    [supabase],
+    [supabase, erdId],
   );
 
   useEffect(() => {
@@ -114,6 +119,28 @@ export function SpecHubClient({
       setIsGenerating(false);
     }
   }
+
+  async function handleApproveSpec(specId: string) {
+    setApprovingSpecId(specId);
+    try {
+      const res = await fetch(`/api/documents/${specId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          documentType: 'spec',
+          approvalAttemptId: crypto.randomUUID(),
+        }),
+      });
+      if (!res.ok) return;
+      setSpecs(prev =>
+        prev.map(s => (s.id === specId ? { ...s, status: 'approved' } : s)),
+      );
+    } finally {
+      setApprovingSpecId(null);
+    }
+  }
+
+  const allSpecsApproved = specs.length > 0 && specs.every(s => s.status === 'approved');
 
   return (
     <div className="flex flex-col h-screen bg-[#1e1e1e]">
@@ -159,6 +186,12 @@ export function SpecHubClient({
           )}
         </div>
 
+        {allSpecsApproved && (
+          <div className="rounded-lg border border-green-700/40 bg-green-900/20 px-4 py-3 text-sm text-green-400">
+            All specs approved — you may proceed to implementation.
+          </div>
+        )}
+
         <div className="space-y-2">
           <p className="text-xs font-semibold text-white/50 uppercase tracking-widest">Specs</p>
           {specs.length === 0 && !isJobActive && (
@@ -174,6 +207,16 @@ export function SpecHubClient({
                   {spec.title}
                 </a>
                 <StatusBadge status={spec.status} />
+                {spec.status !== 'approved' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleApproveSpec(spec.id)}
+                    disabled={approvingSpecId === spec.id}
+                    className="text-[10px] px-2 py-0.5 rounded bg-green-900/40 border border-green-700/40 text-green-400 hover:bg-green-800/50 transition-colors disabled:opacity-50"
+                  >
+                    {approvingSpecId === spec.id ? 'Approving…' : 'Approve'}
+                  </button>
+                )}
                 <a
                   href={`/projects/${projectId}/features/${chronicleId}/spec/${spec.id}`}
                   className="text-[10px] px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/70"

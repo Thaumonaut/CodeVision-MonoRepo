@@ -6,11 +6,21 @@ interface Props {
   specs: SpecSummary[];
   onApproveSpec: (specId: string) => void;
   onReturnToPlanning: (specId: string, reason: string) => void;
+  onApproveErd: (erdId: string) => void;
+  onRequestErdChanges: (erdId: string, reason: string) => void;
 }
 
-export function SpecReview({ erds, specs, onApproveSpec, onReturnToPlanning }: Props) {
+function firstLines(text: string, n: number): string {
+  const lines = (text ?? "").trim().split("\n");
+  return lines.slice(0, n).join("\n") + (lines.length > n ? "\n…" : "");
+}
+
+export function SpecReview({ erds, specs, onApproveSpec, onReturnToPlanning, onApproveErd, onRequestErdChanges }: Props) {
   const [returningId, setReturningId] = useState<string | null>(null);
   const [returnReasons, setReturnReasons] = useState<Record<string, string>>({});
+  const [returningErdId, setReturningErdId] = useState<string | null>(null);
+  const [erdReturnReasons, setErdReturnReasons] = useState<Record<string, string>>({});
+  const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
 
   function handleReturnConfirm(specId: string) {
     const reason = returnReasons[specId]?.trim() ?? "";
@@ -22,6 +32,22 @@ export function SpecReview({ erds, specs, onApproveSpec, onReturnToPlanning }: P
       delete next[specId];
       return next;
     });
+  }
+
+  function handleErdReturnConfirm(erdId: string) {
+    const reason = erdReturnReasons[erdId]?.trim() ?? "";
+    if (!reason) return;
+    onRequestErdChanges(erdId, reason);
+    setReturningErdId(null);
+    setErdReturnReasons(prev => {
+      const next = { ...prev };
+      delete next[erdId];
+      return next;
+    });
+  }
+
+  function toggleBlock(key: string) {
+    setExpandedBlocks(prev => ({ ...prev, [key]: !prev[key] }));
   }
 
   const approvedCount = specs.filter(s => s.status === "approved").length;
@@ -42,15 +68,126 @@ export function SpecReview({ erds, specs, onApproveSpec, onReturnToPlanning }: P
         {erds.length > 0 && (
           <section style={styles.section}>
             <h2 style={styles.sectionLabel}>Entity Relationship Diagrams</h2>
-            {erds.map(erd => (
-              <div key={erd.erdId} style={styles.erdCard}>
-                <div style={styles.erdIdRow}>
-                  <span style={styles.monoBadge}>@erd {erd.erdId.slice(0, 8)}…</span>
+            {erds.map(erd => {
+              const erdApproved = erd.status === "approved";
+              const isErdReturning = returningErdId === erd.erdId;
+              return (
+                <div
+                  key={erd.erdId}
+                  style={{
+                    ...styles.erdCard,
+                    borderColor: erdApproved ? "#3a6a3a" : "#3a3a3a",
+                  }}
+                >
+                  <div style={styles.erdIdRow}>
+                    <span style={styles.monoBadge}>@erd {erd.erdId.slice(0, 8)}…</span>
+                    <span
+                      style={{
+                        ...styles.statusBadge,
+                        color: erdApproved ? "#7dcc7d" : "#ccaa44",
+                        background: erdApproved ? "#1a3a1a" : "#2a2a1a",
+                      }}
+                    >
+                      {erdApproved ? "Approved" : "Needs Review"}
+                    </span>
+                  </div>
+                  <p style={styles.erdTitle}>{erd.title}</p>
+                  <p style={styles.monoPath}>{erd.filePath}</p>
+                  {/* ERD DSL blocks */}
+                  {erd.dslBlocks && (
+                    <div style={styles.dslBlocks}>
+                      {erd.dslBlocks.purpose != null && (
+                        <div style={styles.dslBlock}>
+                          <button
+                            type="button"
+                            style={styles.blockLabel}
+                            onClick={() => toggleBlock(`erd-${erd.erdId}-purpose`)}
+                          >
+                            @purpose
+                          </button>
+                          <pre style={styles.blockContent}>
+                            {expandedBlocks[`erd-${erd.erdId}-purpose`]
+                              ? erd.dslBlocks.purpose
+                              : firstLines(erd.dslBlocks.purpose, 2)}
+                          </pre>
+                        </div>
+                      )}
+                      {erd.dslBlocks.entities != null && (
+                        <div style={styles.dslBlock}>
+                          <button
+                            type="button"
+                            style={styles.blockLabel}
+                            onClick={() => toggleBlock(`erd-${erd.erdId}-entities`)}
+                          >
+                            @entities
+                          </button>
+                          <pre style={styles.blockContent}>
+                            {expandedBlocks[`erd-${erd.erdId}-entities`]
+                              ? erd.dslBlocks.entities
+                              : firstLines(erd.dslBlocks.entities, 2)}
+                          </pre>
+                        </div>
+                      )}
+                      {erd.dslBlocks.relationships != null && (
+                        <div style={styles.dslBlock}>
+                          <button
+                            type="button"
+                            style={styles.blockLabel}
+                            onClick={() => toggleBlock(`erd-${erd.erdId}-relationships`)}
+                          >
+                            @relationships
+                          </button>
+                          <pre style={styles.blockContent}>
+                            {expandedBlocks[`erd-${erd.erdId}-relationships`]
+                              ? erd.dslBlocks.relationships
+                              : firstLines(erd.dslBlocks.relationships, 2)}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {!erdApproved && (
+                    <div style={styles.actionsRow}>
+                      <button style={styles.approveBtn} onClick={() => onApproveErd(erd.erdId)}>
+                        Approve ERD
+                      </button>
+                      <button
+                        style={styles.returnBtn}
+                        onClick={() => setReturningErdId(isErdReturning ? null : erd.erdId)}
+                      >
+                        Request Changes
+                      </button>
+                    </div>
+                  )}
+                  {erdApproved && <div style={styles.approvedConfirm}>✓ Approved</div>}
+                  {isErdReturning && (
+                    <div style={styles.returnBox}>
+                      <textarea
+                        value={erdReturnReasons[erd.erdId] ?? ""}
+                        onChange={e =>
+                          setErdReturnReasons(prev => ({ ...prev, [erd.erdId]: e.target.value }))
+                        }
+                        placeholder="Describe what needs revision…"
+                        rows={3}
+                        style={styles.returnTextarea}
+                      />
+                      <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                        <button
+                          style={styles.returnConfirmBtn}
+                          disabled={!erdReturnReasons[erd.erdId]?.trim()}
+                          onClick={() => handleErdReturnConfirm(erd.erdId)}
+                        >
+                          Confirm Return
+                        </button>
+                        <button style={styles.returnBtn} onClick={() => setReturningErdId(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <p style={styles.erdTitle}>{erd.title}</p>
-                <p style={styles.monoPath}>{erd.filePath}</p>
-              </div>
-            ))}
+              );
+            })}
           </section>
         )}
 
@@ -87,6 +224,76 @@ export function SpecReview({ erds, specs, onApproveSpec, onReturnToPlanning }: P
 
                   {/* File path */}
                   <p style={styles.monoPath}>{spec.filePath}</p>
+
+                  {/* Spec DSL blocks */}
+                  {spec.dslBlocks && (
+                    <div style={styles.dslBlocks}>
+                      {spec.dslBlocks.intent != null && (
+                        <div style={styles.dslBlock}>
+                          <button
+                            type="button"
+                            style={styles.blockLabel}
+                            onClick={() => toggleBlock(`spec-${spec.specId}-intent`)}
+                          >
+                            @intent
+                          </button>
+                          <pre style={styles.blockContent}>
+                            {expandedBlocks[`spec-${spec.specId}-intent`]
+                              ? spec.dslBlocks.intent
+                              : firstLines(spec.dslBlocks.intent, 2)}
+                          </pre>
+                        </div>
+                      )}
+                      {spec.dslBlocks.constraints != null && (
+                        <div style={styles.dslBlock}>
+                          <button
+                            type="button"
+                            style={styles.blockLabel}
+                            onClick={() => toggleBlock(`spec-${spec.specId}-constraints`)}
+                          >
+                            @constraints
+                          </button>
+                          <pre style={styles.blockContent}>
+                            {expandedBlocks[`spec-${spec.specId}-constraints`]
+                              ? spec.dslBlocks.constraints
+                              : firstLines(spec.dslBlocks.constraints, 2)}
+                          </pre>
+                        </div>
+                      )}
+                      {spec.dslBlocks.tasks != null && (
+                        <div style={styles.dslBlock}>
+                          <button
+                            type="button"
+                            style={styles.blockLabel}
+                            onClick={() => toggleBlock(`spec-${spec.specId}-tasks`)}
+                          >
+                            @tasks
+                          </button>
+                          <pre style={styles.blockContent}>
+                            {expandedBlocks[`spec-${spec.specId}-tasks`]
+                              ? spec.dslBlocks.tasks
+                              : firstLines(spec.dslBlocks.tasks, 2)}
+                          </pre>
+                        </div>
+                      )}
+                      {spec.dslBlocks.acceptance != null && (
+                        <div style={styles.dslBlock}>
+                          <button
+                            type="button"
+                            style={styles.blockLabel}
+                            onClick={() => toggleBlock(`spec-${spec.specId}-acceptance`)}
+                          >
+                            @acceptance
+                          </button>
+                          <pre style={styles.blockContent}>
+                            {expandedBlocks[`spec-${spec.specId}-acceptance`]
+                              ? spec.dslBlocks.acceptance
+                              : firstLines(spec.dslBlocks.acceptance, 2)}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Actions */}
                   {!isApproved && (
@@ -313,6 +520,38 @@ const styles: Record<string, React.CSSProperties> = {
     padding: "6px 14px",
     fontSize: 12,
     cursor: "pointer",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+  },
+  dslBlocks: {
+    marginTop: 12,
+    display: "flex",
+    flexDirection: "column" as const,
+    gap: 8,
+  },
+  dslBlock: {
+    display: "flex",
+    flexDirection: "column" as const,
+    gap: 4,
+  },
+  blockLabel: {
+    fontFamily: "monospace",
+    fontSize: 10,
+    color: "#4a9eff",
+    background: "none",
+    border: "none",
+    cursor: "pointer",
+    padding: 0,
+    textAlign: "left" as const,
+  },
+  blockContent: {
+    margin: 0,
+    padding: 8,
+    background: "#222",
+    borderRadius: 4,
+    fontSize: 11,
+    color: "#e0e0e0",
+    whiteSpace: "pre-wrap" as const,
+    wordBreak: "break-word" as const,
     fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
   },
 };

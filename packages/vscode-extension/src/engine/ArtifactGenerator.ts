@@ -6,6 +6,30 @@ import type { GitService } from "./GitService.js";
 import type { ERDProposal, SpecProposal, PlanningSession } from "../types/engine.js";
 import type { ERDSummary, SpecSummary } from "../types/rpc.js";
 
+function parseDslBlocks(content: string, directives: string[]): Record<string, string> {
+  const blocks: Record<string, string> = {};
+  const lines = content.split("\n");
+  let current: string | null = null;
+  let acc: string[] = [];
+  for (const line of lines) {
+    const match = line.match(/^@(\w+)\s*$/);
+    if (match) {
+      const name = match[1];
+      if (current && directives.includes(current)) {
+        blocks[current] = acc.join("\n").trim();
+      }
+      acc = [];
+      current = directives.includes(name) ? name : null;
+    } else if (current) {
+      acc.push(line);
+    }
+  }
+  if (current && directives.includes(current)) {
+    blocks[current] = acc.join("\n").trim();
+  }
+  return blocks;
+}
+
 export class ArtifactGenerator {
   private readonly supabase: SupabaseClient | null = null;
 
@@ -48,6 +72,9 @@ export class ArtifactGenerator {
         ``,
         `# ${erdProposal.title}`,
         ``,
+        `@purpose`,
+        erdProposal.purpose ?? "",
+        ``,
         `@entities`,
         erdProposal.entities,
         ``,
@@ -62,15 +89,14 @@ export class ArtifactGenerator {
       await fs.writeFile(absErdPath, erdContent, "utf-8");
 
       if (this.supabase) {
-        await this.supabase.from("erds").insert({
+        const { error: erdInsertErr } = await this.supabase.from("erds").insert({
           id: erdId,
           handoff_id: session.handoffId,
           title: erdProposal.title,
           file_path: erdFilePath,
           status: "draft",
-        }).catch(err => {
-          console.warn("[CodeVision] ArtifactGenerator: failed to insert ERD:", err);
         });
+        if (erdInsertErr) console.warn("[CodeVision] ArtifactGenerator: failed to insert ERD:", erdInsertErr);
       }
 
       await this.gitService.commitFiles(
@@ -80,7 +106,18 @@ export class ArtifactGenerator {
         console.warn("[CodeVision] ArtifactGenerator: failed to commit ERD:", err);
       });
 
-      erdSummaries.push({ erdId, title: erdProposal.title, filePath: erdFilePath });
+      const erdBlocks = parseDslBlocks(erdContent, ["purpose", "entities", "relationships", "constraints"]);
+      erdSummaries.push({
+        erdId,
+        title: erdProposal.title,
+        filePath: erdFilePath,
+        status: "draft",
+        dslBlocks: {
+          purpose: erdBlocks.purpose,
+          entities: erdBlocks.entities,
+          relationships: erdBlocks.relationships,
+        },
+      });
 
       for (const specProposal of artifactProposal.specs) {
         const specId = crypto.randomUUID();
@@ -119,16 +156,15 @@ export class ArtifactGenerator {
         await fs.writeFile(absSpecPath, specContent, "utf-8");
 
         if (this.supabase) {
-          await this.supabase.from("specs").insert({
+          const { error: specInsertErr } = await this.supabase.from("specs").insert({
             id: specId,
             erd_id: erdId,
             handoff_id: session.handoffId,
             title: specProposal.title,
             file_path: specFilePath,
             status: "draft",
-          }).catch(err => {
-            console.warn("[CodeVision] ArtifactGenerator: failed to insert spec:", err);
           });
+          if (specInsertErr) console.warn("[CodeVision] ArtifactGenerator: failed to insert spec:", specInsertErr);
         }
 
         await this.gitService.commitFiles(
@@ -138,11 +174,18 @@ export class ArtifactGenerator {
           console.warn("[CodeVision] ArtifactGenerator: failed to commit spec:", err);
         });
 
+        const specBlocks = parseDslBlocks(specContent, ["intent", "constraints", "tasks", "acceptance"]);
         specSummaries.push({
           specId,
           title: specProposal.title,
           filePath: specFilePath,
           status: "draft",
+          dslBlocks: {
+            intent: specBlocks.intent,
+            constraints: specBlocks.constraints,
+            tasks: specBlocks.tasks,
+            acceptance: specBlocks.acceptance,
+          },
         });
       }
     }

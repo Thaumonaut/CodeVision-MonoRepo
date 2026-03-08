@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { createBrowserClient } from '@/lib/supabase/browser';
-import type { ChatMessage, ChecklistItem, DocumentPatch, QuestionCardEvent } from '@/lib/types';
+import type { ChatMessage, ChecklistItem, DocumentPatch, QuestionCardEvent, QuestionCardOption } from '@/lib/types';
 import { QuestionCard } from './QuestionCard';
 import { QuarantineBanner } from './QuarantineBanner';
 
@@ -275,11 +275,11 @@ export function ChatPane({
                 type: 'question_card',
                 questionId: event.questionId,
                 question: event.question,
-                step: event.step,
-                totalSteps: event.totalSteps,
+                step: event.step ?? 0,
+                totalSteps: event.totalSteps ?? 0,
                 extensionStepsRemaining: event.extensionStepsRemaining ?? 0,
                 section: event.section,
-                options: event.options,
+                ...(event.options !== undefined ? { options: event.options as QuestionCardOption[] } : {}),
                 allowFreeText: event.allowFreeText ?? false,
               });
               const idx = questionBubbleIndexRef.current;
@@ -306,7 +306,7 @@ export function ChatPane({
                 setQuarantine({ reason: 'Invalid checklist_update structure' });
                 continue;
               }
-              onChecklistUpdates([{ item: event.item, complete: event.complete, label: event.label }]);
+              onChecklistUpdates([{ item: event.item, complete: event.complete, ...(event.label !== undefined ? { label: event.label } : {}) }]);
             } else if (event.type === 'metadata') {
               const payload = event.payload;
               if (!readOnly && payload?.document_patches?.length) {

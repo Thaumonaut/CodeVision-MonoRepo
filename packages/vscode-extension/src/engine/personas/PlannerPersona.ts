@@ -40,6 +40,7 @@ When readiness_state is "ready" AND all checklist items are complete, populate a
     "erds": [
       {
         "title": "ERD title",
+        "purpose": "Brief purpose of this ERD and what it models",
         "entities": "Entity1, Entity2, ...",
         "relationships": "Entity1 has many Entity2",
         "constraints": "unique constraint on field X"
@@ -73,7 +74,6 @@ export function parsePlannerOutput(raw: string): PlannerOutput {
     checklist_updates: [],
     readiness_state: "not_ready",
     unresolved_assumptions: [],
-    artifact_proposal: undefined,
   };
 
   const jsonMatch = raw.match(/```json\s*([\s\S]*?)```/);
@@ -82,7 +82,7 @@ export function parsePlannerOutput(raw: string): PlannerOutput {
   try {
     const parsed = JSON.parse(jsonMatch[1].trim()) as Partial<PlannerOutput>;
 
-    return {
+    const result: PlannerOutput = {
       text_response:
         typeof parsed.text_response === "string"
           ? parsed.text_response
@@ -95,8 +95,9 @@ export function parsePlannerOutput(raw: string): PlannerOutput {
       unresolved_assumptions: Array.isArray(parsed.unresolved_assumptions)
         ? parsed.unresolved_assumptions
         : [],
-      artifact_proposal: parsed.artifact_proposal ?? undefined,
     };
+    if (parsed.artifact_proposal) result.artifact_proposal = parsed.artifact_proposal;
+    return result;
   } catch {
     return fallback;
   }

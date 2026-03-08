@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -66,5 +67,71 @@ policy_profile: balanced
     await fs.promises.writeFile(configPath, defaultConfig, { flag: "wx" });
   } catch {
     // file already exists — do not overwrite
+  }
+}
+
+const defaultScaffoldConfig = `# CodeVision workspace configuration
+# See https://docs.codevision.dev/config for full reference
+
+providers:
+  primary: openai
+  fallback: anthropic
+
+policy_profile: balanced
+`;
+
+/**
+ * Creates the `.cv/` scaffold (config, features dir, decisions). Idempotent.
+ * If featureId is provided, creates .cv/features/{featureId}/ and a starter meta.json.
+ */
+export async function createCVScaffold(
+  workspaceRoot: string,
+  featureId?: string,
+  _projectName?: string,
+): Promise<void> {
+  const cvRoot = path.join(workspaceRoot, ".cv");
+  await fs.promises.mkdir(path.join(cvRoot, "features"), { recursive: true });
+  await fs.promises.mkdir(path.join(cvRoot, "decisions"), { recursive: true });
+
+  const configPath = path.join(cvRoot, "config.yaml");
+  try {
+    await fs.promises.writeFile(configPath, defaultScaffoldConfig, { flag: "wx" });
+  } catch {
+    // already exists
+  }
+
+  const decisionLogPath = path.join(cvRoot, "decisions", "decision-log.md");
+  try {
+    await fs.promises.writeFile(decisionLogPath, "", { flag: "wx" });
+  } catch {
+    // already exists
+  }
+
+  if (featureId) {
+    const featureDir = path.join(cvRoot, "features", featureId);
+    await fs.promises.mkdir(path.join(featureDir, "specs"), { recursive: true });
+    const metaPath = path.join(featureDir, "meta.json");
+    const starterMeta = {
+      sessionId: randomUUID(),
+      featureId,
+      projectId: "",
+      orgId: "",
+      currentStage: "chronicle",
+      stageStatuses: {
+        chronicle: "active",
+        prd: "locked",
+        erd: "locked",
+        spec: "locked",
+        tasks: "locked",
+      },
+      policyProfileSnapshot: "balanced",
+      messages: [],
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      await fs.promises.writeFile(metaPath, JSON.stringify(starterMeta, null, 2), { flag: "wx" });
+    } catch {
+      // already exists
+    }
   }
 }

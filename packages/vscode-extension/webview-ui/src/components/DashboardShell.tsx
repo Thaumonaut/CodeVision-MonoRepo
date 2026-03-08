@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { DashboardState, HandoffPackageSummary, ChatMessage, ChecklistItem, ERDSummary, SpecSummary, StageLockInfo, SyncConflictArtifact, WebActivityFeature } from "../types/rpc.js";
+import type { DashboardState, HandoffPackageSummary, ChatMessage, ChecklistItem, ERDSummary, SpecSummary, StageLockInfo, SyncConflictArtifact, WebActivityFeature, RebaseProposal } from "../types/rpc.js";
 import { HandoffQueue } from "./HandoffQueue.js";
 import { AIProviderSettings } from "./AIProviderSettings.js";
 import { PlanningSession } from "./PlanningSession.js";
@@ -7,6 +7,8 @@ import { SpecReview } from "./SpecReview.js";
 import { StageIndicator } from "./StageIndicator.js";
 import { FeaturePipelineView } from "./FeaturePipelineView.js";
 import { ConflictResolver } from "./ConflictResolver.js";
+import { BranchConfirmationPanel } from "./BranchConfirmationPanel.js";
+import { RebaseResolutionPanel } from "./RebaseResolutionPanel.js";
 
 type ActiveTab = "dashboard" | "settings";
 
@@ -44,6 +46,8 @@ interface Props {
   onGenerateArtifacts: (sessionId: string, acknowledgedAssumptions?: string[]) => void;
   onApproveSpec: (specId: string) => void;
   onReturnToPlanning: (specId: string, reason: string) => void;
+  onApproveErd: (erdId: string) => void;
+  onRequestErdChanges: (erdId: string, reason: string) => void;
   onNewFeature: () => void;
   onSelectStage: (sessionId: string, stage: string) => void;
   onAdvanceStage: (sessionId: string) => void;
@@ -56,6 +60,14 @@ interface Props {
   webActivityFeatures?: WebActivityFeature[];
   currentEngineerId?: string;
   onSoftClaim?: (featureId: string, action: "claim" | "clear") => void;
+  branchNameProposal?: { proposed: string; missingTokens: string[]; enforcePattern: boolean; enforcementError?: string };
+  rebaseRequired?: { featureId: string; divergedCommitCount: number; divergedFiles: string[] };
+  rebaseProposal?: RebaseProposal;
+  onConfirmBranchName?: (name: string) => void;
+  onSubmitBranchTokenValues?: (values: Record<string, string>) => void;
+  onCancelBranchName?: () => void;
+  onResolveRebase?: (featureId: string) => void;
+  onApplyRebase?: (featureId: string) => void;
 }
 
 function getStatusColor(status: WebActivityFeature["status"]): string {
@@ -83,9 +95,10 @@ interface WebActivitySectionProps {
   features: WebActivityFeature[];
   currentEngineerId?: string;
   onSoftClaim?: (featureId: string, action: "claim" | "clear") => void;
+  isDiverged?: boolean;
 }
 
-function WebActivitySection({ features, currentEngineerId, onSoftClaim }: WebActivitySectionProps) {
+function WebActivitySection({ features, currentEngineerId, onSoftClaim, isDiverged }: WebActivitySectionProps) {
   const [optimisticClaims, setOptimisticClaims] = useState<Record<string, boolean>>({});
 
   function isClaimed(feature: WebActivityFeature): boolean {
@@ -111,16 +124,30 @@ function WebActivitySection({ features, currentEngineerId, onSoftClaim }: WebAct
             <span style={webActivityStyles.featureTitle} title={feature.chronicleTitle}>
               {feature.chronicleTitle}
             </span>
-            <span
-              style={{
-                ...webActivityStyles.statusBadge,
-                backgroundColor: `${getStatusColor(feature.status)}22`,
-                color: getStatusColor(feature.status),
-                borderColor: `${getStatusColor(feature.status)}55`,
-              }}
-            >
-              {feature.status}
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              {isDiverged && (
+                <span
+                  style={{
+                    ...webActivityStyles.statusBadge,
+                    backgroundColor: "rgba(224, 160, 64, 0.2)",
+                    color: "#e0a040",
+                    borderColor: "rgba(224, 160, 64, 0.5)",
+                  }}
+                >
+                  ⚠ Diverged
+                </span>
+              )}
+              <span
+                style={{
+                  ...webActivityStyles.statusBadge,
+                  backgroundColor: `${getStatusColor(feature.status)}22`,
+                  color: getStatusColor(feature.status),
+                  borderColor: `${getStatusColor(feature.status)}55`,
+                }}
+              >
+                {feature.status}
+              </span>
+            </div>
           </div>
           <div style={webActivityStyles.cardFooter}>
             <div style={webActivityStyles.avatarRow}>
@@ -165,6 +192,8 @@ export function DashboardShell({
   onGenerateArtifacts,
   onApproveSpec,
   onReturnToPlanning,
+  onApproveErd,
+  onRequestErdChanges,
   onNewFeature,
   onSelectStage,
   onAdvanceStage,
@@ -177,10 +206,26 @@ export function DashboardShell({
   webActivityFeatures = [],
   currentEngineerId,
   onSoftClaim,
+  branchNameProposal,
+  rebaseRequired,
+  rebaseProposal,
+  onConfirmBranchName,
+  onSubmitBranchTokenValues,
+  onCancelBranchName,
+  onResolveRebase,
+  onApplyRebase,
 }: Props) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
+  const [showRebasePanel, setShowRebasePanel] = useState(false);
   const hasActiveHandoff = Boolean(dashboardState.activeHandoffId);
   const hasQueue = handoffPackages.length > 0;
+  const isDiverged = Boolean(dashboardState.branchStatus?.isDiverged);
+
+  const allSpecsApproved =
+    Boolean(specsGenerated) &&
+    specsGenerated!.specs.length > 0 &&
+    specsGenerated!.specs.every(s => s.status === "approved") &&
+    (specsGenerated!.erds.length === 0 || specsGenerated!.erds.every(e => (e.status ?? "draft") === "approved"));
 
   const sidebarTitle = planningSession ? "Planning Session" : featureSession ? "Feature Pipeline" : "Chat";
 
@@ -203,6 +248,22 @@ export function DashboardShell({
                 <p style={styles.stageLockErrorText}>
                   {featureSession.stageLockState.blockedReason ?? "Stage is locked"}
                 </p>
+              </div>
+            )}
+            {rebaseRequired && (
+              <div style={styles.stageLockError}>
+                <p style={styles.stageLockErrorText}>
+                  ⚠ Branch is behind upstream by {rebaseRequired.divergedCommitCount} commits. Resolve before continuing.
+                </p>
+                <button
+                  style={styles.offlineBannerBtn}
+                  onClick={() => {
+                    onResolveRebase?.(rebaseRequired.featureId);
+                    setShowRebasePanel(true);
+                  }}
+                >
+                  Resolve Rebase
+                </button>
               </div>
             )}
             <div style={styles.advanceStageContainer}>
@@ -228,7 +289,7 @@ export function DashboardShell({
             messages={planningSession.messages}
             checklistItems={planningSession.checklistItems}
             canGenerate={planningSession.canGenerate}
-            blockedReason={planningSession.blockedReason}
+            {...(planningSession.blockedReason !== undefined ? { blockedReason: planningSession.blockedReason } : {})}
             requiresAcknowledgment={planningSession.requiresAcknowledgment}
             onSendMessage={msg => onSendMessage(planningSession.sessionId, msg)}
             onGenerateArtifacts={ack => onGenerateArtifacts(planningSession.sessionId, ack)}
@@ -266,17 +327,42 @@ export function DashboardShell({
           >
             Settings
           </button>
-          <button
-            style={styles.newFeatureBtn}
-            onClick={onNewFeature}
-          >
-            + New Feature
-          </button>
+          {specsGenerated && !allSpecsApproved ? (
+            <span style={styles.policyGateHint} title="Approve all ERDs and specs to unlock task generation">
+              Approve all to generate tasks
+            </span>
+          ) : (
+            <button
+              style={styles.newFeatureBtn}
+              onClick={onNewFeature}
+            >
+              + New Feature
+            </button>
+          )}
         </div>
 
         <main style={activeTab === "settings" ? styles.main : styles.mainFill}>
           {activeTab === "settings" ? (
             <AIProviderSettings />
+          ) : branchNameProposal ? (
+            <BranchConfirmationPanel
+              proposed={branchNameProposal.proposed}
+              missingTokens={branchNameProposal.missingTokens}
+              enforcePattern={branchNameProposal.enforcePattern}
+              enforcementError={branchNameProposal.enforcementError}
+              onConfirm={name => onConfirmBranchName?.(name)}
+              onCancel={() => onCancelBranchName?.()}
+              onSubmitTokenValues={vals => onSubmitBranchTokenValues?.(vals)}
+            />
+          ) : rebaseRequired && showRebasePanel ? (
+            <RebaseResolutionPanel
+              featureId={rebaseRequired.featureId}
+              divergedCommitCount={rebaseRequired.divergedCommitCount}
+              divergedFiles={rebaseRequired.divergedFiles}
+              proposal={rebaseProposal}
+              onApplyRebase={fid => onApplyRebase?.(fid)}
+              onDismiss={() => setShowRebasePanel(false)}
+            />
           ) : syncConflicts.length > 0 ? (
             <ConflictResolver
               conflicts={syncConflicts}
@@ -297,6 +383,8 @@ export function DashboardShell({
               specs={specsGenerated.specs}
               onApproveSpec={onApproveSpec}
               onReturnToPlanning={onReturnToPlanning}
+              onApproveErd={onApproveErd}
+              onRequestErdChanges={onRequestErdChanges}
             />
           ) : hasActiveHandoff && planningSession ? (
             <div style={{ ...styles.activeHandoff, opacity: 0.3 }}>
@@ -315,7 +403,24 @@ export function DashboardShell({
             </div>
           ) : hasActiveHandoff ? (
             <div style={styles.activeHandoff}>
-              <p style={styles.activeLabel}>Active Handoff</p>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <p style={styles.activeLabel}>Active Handoff</p>
+                {isDiverged && (
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      fontWeight: 600,
+                      padding: "2px 6px",
+                      borderRadius: "4px",
+                      backgroundColor: "rgba(224, 160, 64, 0.2)",
+                      color: "#e0a040",
+                      border: "1px solid rgba(224, 160, 64, 0.5)",
+                    }}
+                  >
+                    ⚠ Diverged
+                  </span>
+                )}
+              </div>
               <p style={styles.activeId}>{dashboardState.activeHandoffId}</p>
             </div>
           ) : hasQueue || webActivityFeatures.length > 0 ? (
@@ -323,8 +428,9 @@ export function DashboardShell({
               {webActivityFeatures.length > 0 && (
                 <WebActivitySection
                   features={webActivityFeatures}
-                  currentEngineerId={currentEngineerId}
-                  onSoftClaim={onSoftClaim}
+                  {...(currentEngineerId !== undefined ? { currentEngineerId } : {})}
+                  {...(onSoftClaim !== undefined ? { onSoftClaim } : {})}
+                  isDiverged={isDiverged}
                 />
               )}
               {hasQueue && (
@@ -412,6 +518,12 @@ const styles: Record<string, React.CSSProperties> = {
     borderBottom: "1px solid #2a2a2a",
     padding: "0 16px",
     flexShrink: 0,
+  },
+  policyGateHint: {
+    marginLeft: "auto",
+    fontSize: 11,
+    color: "#888",
+    fontStyle: "italic",
   },
   newFeatureBtn: {
     marginLeft: "auto",

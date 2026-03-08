@@ -10,6 +10,7 @@ import type { WebviewBridge } from "../host/WebviewBridge.js";
 import type {
   PlanningSession,
   DPLState,
+  DPLChecklistItem,
   PolicyProfile,
 } from "../types/engine.js";
 import type { ChecklistItem, ChatMessage } from "../types/rpc.js";
@@ -98,7 +99,7 @@ export class PlanningSessionService {
     this.sessions.set(sessionId, session);
 
     if (this.supabase) {
-      await this.supabase.from("chat_sessions").insert({
+      const { error: chatInsertErr } = await this.supabase.from("chat_sessions").insert({
         id: sessionId,
         handoff_id: handoffId,
         loop_phase: "intent",
@@ -108,9 +109,8 @@ export class PlanningSessionService {
           chronicle: this.aiRouter.contextCache.computeHash(chronicleContent),
           prd: this.aiRouter.contextCache.computeHash(prdContent),
         },
-      }).catch(err => {
-        console.warn("[CodeVision] PlanningSessionService: failed to insert chat_sessions row:", err);
       });
+      if (chatInsertErr) console.warn("[CodeVision] PlanningSessionService: failed to insert chat_sessions row:", chatInsertErr);
     }
 
     bridge.postMessage({
@@ -185,7 +185,7 @@ export class PlanningSessionService {
     let fullText = "";
 
     for await (const chunk of this.aiRouter.stream("planner", prompt, context)) {
-      fullText += chunk.content ?? "";
+      fullText += chunk.delta;
       bridge.postMessage({
         type: "PLANNING_MESSAGE",
         requestId: crypto.randomUUID(),
@@ -235,7 +235,7 @@ export class PlanningSessionService {
       requestId: crypto.randomUUID(),
       timestamp: Date.now(),
       canGenerate: gateResult.allowed,
-      blockedReason: gateResult.allowed ? undefined : gateResult.message,
+      ...(gateResult.allowed ? {} : { blockedReason: gateResult.message }),
       requiresAcknowledgment: gateResult.requiresAcknowledgment,
     });
 
@@ -258,7 +258,7 @@ export class PlanningSessionService {
     });
 
     if (this.supabase) {
-      await this.supabase
+      const { error: persistErr } = await this.supabase
         .from("chat_sessions")
         .update({
           loop_phase: dplState.phase,
@@ -266,10 +266,8 @@ export class PlanningSessionService {
           open_assumptions: parsed.unresolved_assumptions,
           updated_at: new Date().toISOString(),
         })
-        .eq("id", sessionId)
-        .catch(err => {
-          console.warn("[CodeVision] PlanningSessionService: failed to persist session:", err);
-        });
+        .eq("id", sessionId);
+      if (persistErr) console.warn("[CodeVision] PlanningSessionService: failed to persist session:", persistErr);
     }
   }
 
@@ -382,7 +380,7 @@ export class PlanningSessionService {
       console.log("[CodeVision] PlanningSessionService: source hashes differ — context will refresh on next call");
     }
 
-    const restoredDpl = await this.dplStateMachine.restore(sessionId, this.supabase as Parameters<typeof this.dplStateMachine.restore>[1]);
+    const restoredDpl = await this.dplStateMachine.restore(sessionId, this.supabase as unknown as Parameters<typeof this.dplStateMachine.restore>[1]);
 
     if (restoredDpl) {
       this.dplStates.set(sessionId, restoredDpl);
@@ -427,6 +425,74 @@ export class PlanningSessionService {
     });
 
     return sessionId;
+  }
+
+  /**
+   * Restarts DPL state for the given session (e.g. on Request Changes).
+   * Reinitializes phase/checklist/open assumptions and persists to chat_sessions.
+   */
+  async restartDplForSession(sessionId: string, bridge: WebviewBridge): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+
+    let dplState = this.dplStateMachine.restart(sessionId);
+    const defaultChecklist: DPLChecklistItem[] = [
+      { id: "intent_captured", label: "Intent clearly captured", complete: false, required: true },
+      { id: "assumptions_documented", label: "Assumptions documented", complete: false, required: true },
+      { id: "constraints_validated", label: "Constraints validated", complete: false, required: true },
+      { id: "scope_agreed", label: "Scope agreed", complete: false, required: true },
+      { id: "acceptance_criteria_defined", label: "Acceptance criteria defined", complete: false, required: true },
+      { id: "erd_structure_agreed", label: "ERD structure agreed", complete: false, required: false },
+      { id: "spec_tasks_defined", label: "Spec tasks defined", complete: false, required: false },
+    ];
+    dplState = { ...dplState, checklist: defaultChecklist };
+    this.dplStates.set(sessionId, dplState);
+
+    session.phase = dplState.phase;
+    session.checklistItems = dplState.checklist;
+    session.isReady = false;
+    session.unresolvedAssumptions = [];
+
+    if (this.supabase) {
+      const { error: persistErr } = await this.supabase
+        .from("chat_sessions")
+        .update({
+          loop_phase: dplState.phase,
+          messages_json: session.messages,
+          open_assumptions: dplState.openAssumptions,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", sessionId);
+      if (persistErr) console.warn("[CodeVision] PlanningSessionService: failed to persist DPL restart:", persistErr);
+    }
+
+    const checklistItems = defaultChecklist.map(item => ({
+      id: item.id,
+      label: item.label,
+      complete: item.complete,
+      required: item.required,
+    }));
+
+    bridge.postMessage({
+      type: "DPL_GATE_STATE",
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      canGenerate: false,
+      blockedReason: "Returned to planning for revision",
+      requiresAcknowledgment: false,
+    });
+    bridge.postMessage({
+      type: "PLANNING_SESSION_STARTED",
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+      sessionId,
+      handoffId: session.handoffId,
+      handoffTitle: `Handoff ${session.handoffVersion ?? session.handoffId.slice(0, 8)}`,
+      chronicleTitle: this._extractTitle(session.chronicleContent, "Chronicle"),
+      prdTitle: this._extractTitle(session.prdContent, "PRD"),
+      prdVersion: session.handoffVersion ?? "",
+      checklistItems,
+    });
   }
 
   invalidateSessionCache(reason: string, bridge: WebviewBridge): void {

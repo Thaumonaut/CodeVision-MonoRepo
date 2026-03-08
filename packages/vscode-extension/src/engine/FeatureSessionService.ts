@@ -107,6 +107,26 @@ export class FeatureSessionService {
     return session;
   }
 
+  async openExistingFeatureSession(featureId: string, bridge: WebviewBridge): Promise<FeatureSession | null> {
+    try {
+      const session = await this.localFeatureStore.readMeta(featureId);
+      this.sessions.set(session.sessionId, session);
+      this.activeSessionId = session.sessionId;
+      bridge.postMessage({
+        type: "FEATURE_SESSION_STARTED",
+        requestId: crypto.randomUUID(),
+        timestamp: Date.now(),
+        sessionId: session.sessionId,
+        featureId: session.featureId,
+        stages: this.stageStateMachine.buildStageLockInfos(session),
+        currentStage: session.currentStage,
+      });
+      return session;
+    } catch {
+      return null;
+    }
+  }
+
   async selectStage(sessionId: string, targetStage: FeatureStage, bridge: WebviewBridge): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) {
@@ -124,7 +144,7 @@ export class FeatureSessionService {
         stages: this.stageStateMachine.buildStageLockInfos(session),
         currentStage: session.currentStage,
         blocked: true,
-        blockedReason: result.blockedReason,
+        ...(result.blockedReason !== undefined ? { blockedReason: result.blockedReason } : {}),
       });
       return;
     }
@@ -170,7 +190,7 @@ export class FeatureSessionService {
         stages: this.stageStateMachine.buildStageLockInfos(session),
         currentStage: session.currentStage,
         blocked: true,
-        blockedReason: result.blockedReason,
+        ...(result.blockedReason !== undefined ? { blockedReason: result.blockedReason } : {}),
       });
       return;
     }

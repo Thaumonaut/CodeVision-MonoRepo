@@ -47,8 +47,8 @@ export default async function TeamSettingsPage() {
       const { data } = await serviceClient.auth.admin.getUserById(uid);
       if (data?.user) {
         userMetaMap.set(uid, {
-          display_name: data.user.user_metadata?.display_name as string | undefined,
-          email: data.user.email,
+          ...(data.user.user_metadata?.display_name ? { display_name: data.user.user_metadata.display_name as string } : {}),
+          ...(data.user.email ? { email: data.user.email } : {}),
         });
       }
     }),

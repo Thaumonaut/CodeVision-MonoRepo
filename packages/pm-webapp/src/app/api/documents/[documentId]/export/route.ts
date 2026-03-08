@@ -208,26 +208,27 @@ export async function POST(
           },
         });
 
-        await docs.documents.batchUpdate({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await (docs.documents.batchUpdate as any)({
           documentId: gdocId,
           requestBody: { requests },
         });
       } else {
         // Create new doc
-        const createParams: Parameters<typeof drive.files.create>[0] = {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const fileRes = await (drive.files.create as any)({
           requestBody: {
             name: title,
             mimeType: 'application/vnd.google-apps.document',
             ...(driveFolderId ? { parents: [driveFolderId] } : {}),
           },
           fields: 'id,webViewLink',
-        };
+        });
+        gdocId = (fileRes.data as { id: string; webViewLink?: string | null }).id;
+        gdocUrl = (fileRes.data as { id: string; webViewLink?: string | null }).webViewLink ?? null;
 
-        const fileRes = await drive.files.create(createParams);
-        gdocId = fileRes.data.id!;
-        gdocUrl = fileRes.data.webViewLink ?? null;
-
-        await docs.documents.batchUpdate({
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await (docs.documents.batchUpdate as any)({
           documentId: gdocId,
           requestBody: {
             requests: [

@@ -9,6 +9,7 @@ import { StageStateMachine } from "./StageStateMachine.js";
 import { FeatureSessionService } from "./FeatureSessionService.js";
 import { SessionOrchestrator } from "./SessionOrchestrator.js";
 import { LocalFeatureStore } from "./LocalFeatureStore.js";
+import { RepoScanner } from "./RepoScanner.js";
 import { SyncService } from "./SyncService.js";
 import * as checklistDefaults from "./ChecklistDefaults.js";
 import * as vscode from "vscode";
@@ -79,11 +80,13 @@ export class Engine {
     );
 
     // SessionOrchestrator requires SyncService to gate task-start transitions
-    // and to resume deferred reconciles on review approval (Fix 4).
+    // and to resume deferred reconciles on review approval (Fix 4), and GitService
+    // for pre-task-start divergence check (Fix 2).
     this.sessionOrchestrator = new SessionOrchestrator(
       this.planningSessionService,
       this.featureSessionService,
       this.syncService,
+      this.gitService,
     );
 
     this.checklistDefaults = checklistDefaults;
@@ -94,3 +97,5 @@ export class Engine {
     this.aiRouter.dispose();
   }
 }
+
+export { RepoScanner };

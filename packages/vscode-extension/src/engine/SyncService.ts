@@ -434,7 +434,7 @@ export class SyncService extends EventEmitter {
         return await this._insertArtifactRow(opts, localHash);
       }
 
-      const row = data as Record<string, unknown>;
+      const row = data as unknown as Record<string, unknown>;
       const remoteHash = row["source_hash"] as string | null;
       const remoteContent = deserializeContent(row[schema.contentField], schema.isJsonb);
 
@@ -460,7 +460,7 @@ export class SyncService extends EventEmitter {
         artifactId: remoteId,
         artifactType,
         featureId,
-        specId: artifactType === "spec" ? localSpecId : undefined,
+        ...(artifactType === "spec" && localSpecId !== undefined ? { specId: localSpecId } : {}),
         localContent,
         remoteContent,
         localHash,

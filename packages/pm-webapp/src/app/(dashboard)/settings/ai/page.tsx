@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getUserOrgs, getUserRole } from "@/lib/auth/index";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import { ModelField } from "./ModelField";
 
 export default async function AISettingsPage() {
   const orgs = await getUserOrgs();
@@ -77,32 +78,7 @@ export default async function AISettingsPage() {
         </p>
 
         <form action={saveAiConfig} className="flex flex-col gap-5 max-w-md">
-          {/* Provider */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs text-white/60">Provider</label>
-            <select
-              name="provider"
-              defaultValue={currentProvider}
-              className="bg-white/5 border border-white/10 rounded-lg text-sm text-white px-3 py-2 outline-none focus:border-white/30"
-            >
-              <option value="anthropic">Anthropic</option>
-              <option value="openai">OpenAI</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="ollama">Ollama</option>
-            </select>
-          </div>
-
-          {/* Model */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs text-white/60">Model</label>
-            <input
-              type="text"
-              name="model"
-              defaultValue={currentModel}
-              placeholder="e.g. anthropic/claude-3-5-sonnet"
-              className="bg-white/5 border border-white/10 rounded-lg text-sm text-white px-3 py-2 outline-none focus:border-white/30 placeholder:text-white/20"
-            />
-          </div>
+          <ModelField defaultProvider={currentProvider} defaultModel={currentModel} />
 
           {/* API Key */}
           <div className="flex flex-col gap-1.5">

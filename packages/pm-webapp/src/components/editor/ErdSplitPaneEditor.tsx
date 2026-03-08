@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createBrowserClient } from '@/lib/supabase/browser';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import type { AiGenerationJob } from '@/lib/types';
@@ -73,6 +73,8 @@ export function ErdSplitPaneEditor({
   const [approveError, setApproveError] = useState<string | null>(null);
   const [isReturning, setIsReturning] = useState(false);
   const [returnError, setReturnError] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isJobActive = job && (job.status === 'queued' || job.status === 'running');
 
@@ -132,6 +134,26 @@ export function ErdSplitPaneEditor({
       }
     }
   }, [job?.status, job?.result_json, erdContent]);
+
+  function handleErdContentChange(value: string) {
+    setErdContent(value);
+    if (!erd || isJobActive) return;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    setSaveStatus('saving');
+    saveTimerRef.current = setTimeout(async () => {
+      try {
+        await fetch(`/api/documents/${erd.id}/save-content`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ artifactType: 'erd', content: value }),
+        });
+        setSaveStatus('saved');
+        setTimeout(() => setSaveStatus('idle'), 2000);
+      } catch {
+        setSaveStatus('idle');
+      }
+    }, 800);
+  }
 
   async function handleGenerate() {
     setIsGenerating(true);
@@ -347,11 +369,17 @@ export function ErdSplitPaneEditor({
           <div className="border-b border-white/10 px-4 py-2 flex items-center gap-2 flex-shrink-0">
             <p className="text-xs font-semibold text-white/40 uppercase tracking-widest">ERD</p>
             {erd && <StatusBadge status={erdStatus} />}
+            {saveStatus === 'saving' && (
+              <span className="text-xs text-white/30 ml-auto">Saving…</span>
+            )}
+            {saveStatus === 'saved' && (
+              <span className="text-xs text-green-500/60 ml-auto">Saved</span>
+            )}
           </div>
 
           <textarea
             value={erdContent}
-            onChange={e => setErdContent(e.target.value)}
+            onChange={e => handleErdContentChange(e.target.value)}
             readOnly={!!isJobActive}
             placeholder="ERD content will appear here after generation…"
             className="flex-1 bg-transparent text-xs text-white/80 font-mono p-4 resize-none focus:outline-none placeholder-white/20"

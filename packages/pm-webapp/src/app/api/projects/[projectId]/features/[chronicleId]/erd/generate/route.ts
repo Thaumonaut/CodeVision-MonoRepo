@@ -100,58 +100,45 @@ export async function POST(
     return NextResponse.json({ error: 'Failed to create generation job' }, { status: 500 });
   }
 
-  // Invoke the engineering-analyst Edge Function and await result; on failure mark job failed.
+  // Trigger Edge Function out-of-band so the request returns immediately; UI uses job status polling/realtime.
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const serviceRoleKey =
     process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
 
-  try {
-    const invokeRes = await fetch(`${supabaseUrl}/functions/v1/engineering-analyst`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${serviceRoleKey}`,
-      },
-      body: JSON.stringify({
-        org_id: chronicle.org_id,
-        project_id: projectId,
-        chronicle_id: chronicleId,
-        prd_id: prdId,
-        stage: 'erd',
-        job_id: newJob.id,
-      }),
-    });
+  const payload = {
+    org_id: chronicle.org_id,
+    project_id: projectId,
+    chronicle_id: chronicleId,
+    prd_id: prdId,
+    stage: 'erd' as const,
+    job_id: newJob.id,
+  };
 
-    const invokeData = (await invokeRes.json().catch(() => ({}))) as { status?: string; error?: string; events?: unknown[] };
-    if (!invokeRes.ok || invokeData.status === 'failed') {
-      const errorMessage = invokeData.error ?? `Edge function returned ${invokeRes.status}`;
+  void fetch(`${supabaseUrl}/functions/v1/engineering-analyst`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${serviceRoleKey}`,
+    },
+    body: JSON.stringify(payload),
+  })
+    .then(async (invokeRes) => {
+      const invokeData = (await invokeRes.json().catch(() => ({}))) as { status?: string; error?: string };
+      if (!invokeRes.ok || invokeData.status === 'failed') {
+        const errorMessage = invokeData.error ?? `Edge function returned ${invokeRes.status}`;
+        await supabase
+          .from('ai_generation_jobs')
+          .update({ status: 'failed', error_message: errorMessage, updated_at: new Date().toISOString() })
+          .eq('id', newJob.id);
+      }
+    })
+    .catch(async (err) => {
+      const errorMessage = err instanceof Error ? err.message : 'Invocation failed';
       await supabase
         .from('ai_generation_jobs')
         .update({ status: 'failed', error_message: errorMessage, updated_at: new Date().toISOString() })
         .eq('id', newJob.id);
-      return NextResponse.json(
-        { error: errorMessage, job_id: newJob.id, status: 'failed' },
-        { status: 502 },
-      );
-    }
-    if (invokeData.status === 'succeeded' && Array.isArray(invokeData.events)) {
-      return NextResponse.json({
-        job_id: newJob.id,
-        status: 'succeeded',
-        events: invokeData.events,
-      });
-    }
-  } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : 'Invocation failed';
-    await supabase
-      .from('ai_generation_jobs')
-      .update({ status: 'failed', error_message: errorMessage, updated_at: new Date().toISOString() })
-      .eq('id', newJob.id);
-    return NextResponse.json(
-      { error: errorMessage, job_id: newJob.id, status: 'failed' },
-      { status: 502 },
-    );
-  }
+    });
 
   return NextResponse.json({ job_id: newJob.id, status: 'queued' });
 }
