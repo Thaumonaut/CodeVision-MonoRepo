@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { SECTION_OPTION_TEMPLATES, SECTION_OPTION_TEMPLATES_JSON, TEMPLATE_SECTIONS } from '../_shared/section-options.ts';
 
 const CHRONICLE_SECTIONS = [
   { key: 'persona', label: 'Persona', description: 'Who is the user experiencing this Chronicle? Describe their role, goals, and context.' },
@@ -22,33 +23,6 @@ const CHECKLIST_ITEMS = [
   { item: 'success', label: 'Success state defined' },
   { item: 'failureModes', label: 'Failure modes identified' },
 ];
-
-/** Option templates for persona, entryPoint, failureModes (injected into prompt). */
-const SECTION_OPTION_TEMPLATES_JSON = JSON.stringify({
-  persona: [
-    { id: 'end-user', label: 'End user / customer', value: 'end-user' },
-    { id: 'internal-ops', label: 'Internal operations', value: 'internal-ops' },
-    { id: 'admin', label: 'Admin / power user', value: 'admin' },
-    { id: 'developer', label: 'Developer / technical', value: 'developer' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
-  ],
-  entryPoint: [
-    { id: 'landing', label: 'Landing / home', value: 'landing' },
-    { id: 'search', label: 'Search or discovery', value: 'search' },
-    { id: 'notification', label: 'Notification / email', value: 'notification' },
-    { id: 'direct-link', label: 'Direct link / deep link', value: 'direct-link' },
-    { id: 'dashboard', label: 'Dashboard or menu', value: 'dashboard' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
-  ],
-  failureModes: [
-    { id: 'network', label: 'Network / connectivity', value: 'network' },
-    { id: 'validation', label: 'Validation / invalid input', value: 'validation' },
-    { id: 'permissions', label: 'Permissions / access denied', value: 'permissions' },
-    { id: 'timeout', label: 'Timeout / slow response', value: 'timeout' },
-    { id: 'conflict', label: 'Conflict / concurrent edit', value: 'conflict' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
-  ],
-});
 
 const EMIT_STRUCTURED_SCHEMA = {
   type: 'object' as const,
@@ -296,36 +270,9 @@ type AIStructuredBlock = {
   readiness?: boolean;
 };
 
-const TEMPLATE_SECTIONS = ['persona', 'entryPoint', 'failureModes'];
-const SECTION_OPTIONS_MAP: Record<string, { id: string; label: string; value: string }[]> = {
-  persona: [
-    { id: 'end-user', label: 'End user / customer', value: 'end-user' },
-    { id: 'internal-ops', label: 'Internal operations', value: 'internal-ops' },
-    { id: 'admin', label: 'Admin / power user', value: 'admin' },
-    { id: 'developer', label: 'Developer / technical', value: 'developer' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
-  ],
-  entryPoint: [
-    { id: 'landing', label: 'Landing / home', value: 'landing' },
-    { id: 'search', label: 'Search or discovery', value: 'search' },
-    { id: 'notification', label: 'Notification / email', value: 'notification' },
-    { id: 'direct-link', label: 'Direct link / deep link', value: 'direct-link' },
-    { id: 'dashboard', label: 'Dashboard or menu', value: 'dashboard' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
-  ],
-  failureModes: [
-    { id: 'network', label: 'Network / connectivity', value: 'network' },
-    { id: 'validation', label: 'Validation / invalid input', value: 'validation' },
-    { id: 'permissions', label: 'Permissions / access denied', value: 'permissions' },
-    { id: 'timeout', label: 'Timeout / slow response', value: 'timeout' },
-    { id: 'conflict', label: 'Conflict / concurrent edit', value: 'conflict' },
-    { id: 'other', label: 'Other (describe)', value: 'other' },
-  ],
-};
-
 function resolveOptions(section: string, aiOptions?: { id: string; label: string; value: string }[]): { id: string; label: string; value: string }[] | undefined {
-  if (TEMPLATE_SECTIONS.includes(section) && SECTION_OPTIONS_MAP[section]) {
-    return SECTION_OPTIONS_MAP[section];
+  if (TEMPLATE_SECTIONS.includes(section as (typeof TEMPLATE_SECTIONS)[number]) && SECTION_OPTION_TEMPLATES[section as keyof typeof SECTION_OPTION_TEMPLATES]) {
+    return [...SECTION_OPTION_TEMPLATES[section as keyof typeof SECTION_OPTION_TEMPLATES]];
   }
   return aiOptions && aiOptions.length > 0 ? aiOptions : undefined;
 }
@@ -465,6 +412,11 @@ serve(async (req: Request) => {
           encoder.encode(`data: ${JSON.stringify({ type: 'document_patch', ...p, isIncremental: false })}\n\n`),
         );
       }
+    }
+    if (block.readiness != null) {
+      await writer.write(
+        encoder.encode(`data: ${JSON.stringify({ type: 'readiness_signal', ready: !!block.readiness })}\n\n`),
+      );
     }
     if (block.question) {
       const q = block.question;

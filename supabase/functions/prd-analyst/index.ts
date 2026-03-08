@@ -432,6 +432,11 @@ serve(async (req: Request) => {
         );
       }
     }
+    if (block.readiness != null) {
+      await writer.write(
+        encoder.encode(`data: ${JSON.stringify({ type: 'readiness_signal', ready: !!block.readiness })}\n\n`),
+      );
+    }
     if (block.question) {
       const q = block.question;
       await writer.write(
