@@ -1,5 +1,5 @@
 import type { Session, User } from "@supabase/supabase-js";
-import { createServerClient } from "@/lib/supabase/server";
+import { createServerClient, createServiceRoleClient } from "@/lib/supabase/server";
 
 export type TeamRole = "pm" | "engineer" | "admin";
 
@@ -42,14 +42,15 @@ export async function getUser(): Promise<User | null> {
 
 /**
  * Returns the authenticated user's role within a specific organisation.
- * Returns null if the user is not a member of the given org.
+ * Uses the service role client so JWT propagation edge cases (e.g. after a
+ * server action redirect) never cause a false null. Identity is established
+ * via the Auth server call in getUser() above.
  */
 export async function getUserRole(orgId: string): Promise<TeamRole | null> {
   const user = await getUser();
   if (!user) return null;
 
-  const supabase = createServerClient();
-  const { data, error } = await supabase
+  const { data, error } = await createServiceRoleClient()
     .from("team_members")
     .select("role")
     .eq("user_id", user.id)
@@ -64,16 +65,19 @@ export async function getUserRole(orgId: string): Promise<TeamRole | null> {
 
 /**
  * Returns all org memberships for the authenticated user.
+ * Uses the service role client so the self-referential team_members RLS
+ * policy and JWT propagation edge cases cannot produce a false empty result.
+ * Identity is established via the Auth server call in getUser() above.
  */
 export async function getUserOrgs(): Promise<OrgMembership[]> {
   const user = await getUser();
   if (!user) return [];
 
-  const supabase = createServerClient();
-  const { data, error } = await supabase
+  const { data, error } = await createServiceRoleClient()
     .from("team_members")
     .select("org_id, role, project_ids")
-    .eq("user_id", user.id);
+    .eq("user_id", user.id)
+    .order("org_id", { ascending: true });
 
   if (error || !data) return [];
   return data.filter((row) => isValidTeamRole(row.role)) as OrgMembership[];

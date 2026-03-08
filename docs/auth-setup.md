@@ -73,11 +73,13 @@ Create `packages/pm-webapp/.env.local` (gitignored — never commit this file):
 
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://<your-project-ref>.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=<your-anon-key>
-SUPABASE_SERVICE_ROLE_KEY=<your-service-role-key>
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<your-anon-key>
+SUPABASE_SECRET_KEY=<your-service-role-key>
 ```
 
-> **Security note:** `SUPABASE_SERVICE_ROLE_KEY` must **never** have the `NEXT_PUBLIC_` prefix. It is used server-side only (Route Handlers, Server Actions) for privileged operations like sending invitations.
+> **Security note:** `SUPABASE_SECRET_KEY` must **never** have the `NEXT_PUBLIC_` prefix. It is used server-side only (Route Handlers, Server Actions) for privileged operations like sending invitations.
+>
+> **Backward compatibility:** The app also accepts the legacy names `NEXT_PUBLIC_SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` as fallbacks. Prefer the new names for all new deployments.
 
 ### VS Code Extension
 

@@ -1,7 +1,7 @@
-import { createServerClient } from "@supabase/ssr";
+import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 
-const PUBLIC_PATHS = ["/login", "/auth/callback", "/invite", "/api/auth", "/engineer-redirect"];
+const PUBLIC_PATHS = ["/login", "/auth/callback", "/invite", "/api/auth", "/engineer-redirect", "/access-restricted", "/join", "/onboarding"];
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({
@@ -10,18 +10,18 @@ export async function middleware(request: NextRequest) {
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)!,
     {
       cookies: {
         getAll() {
           return request.cookies.getAll();
         },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) => {
+        setAll(cookiesToSet: { name: string; value: string; options?: CookieOptions }[]) {
+          cookiesToSet.forEach(({ name, value }: { name: string; value: string }) => {
             request.cookies.set(name, value);
           });
           response = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) => {
+          cookiesToSet.forEach(({ name, value, options }: { name: string; value: string; options?: CookieOptions }) => {
             response.cookies.set(name, value, options);
           });
         },
@@ -53,20 +53,28 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(dashboardUrl);
   }
 
-  // Role guard: authenticated users on protected paths must have pm or admin role
+  // Optional pm_only access gate: redirect non-pm/admin users when the org has restricted web access
   if (user && !isPublicPath) {
     const { data: membership } = await supabase
       .from("team_members")
-      .select("id")
+      .select("role, organizations(web_access_mode)")
       .eq("user_id", user.id)
-      .in("role", ["pm", "admin"])
+      .order("org_id", { ascending: true })
       .limit(1)
       .maybeSingle();
 
-    if (!membership) {
-      const engineerRedirectUrl = request.nextUrl.clone();
-      engineerRedirectUrl.pathname = "/engineer-redirect";
-      return NextResponse.redirect(engineerRedirectUrl);
+    if (membership) {
+      const org = Array.isArray(membership.organizations)
+        ? membership.organizations[0]
+        : membership.organizations;
+      const webAccessMode = org?.web_access_mode ?? null;
+      const role = membership.role as string;
+
+      if (webAccessMode === "pm_only" && role !== "pm" && role !== "admin") {
+        const accessRestrictedUrl = request.nextUrl.clone();
+        accessRestrictedUrl.pathname = "/access-restricted";
+        return NextResponse.redirect(accessRestrictedUrl);
+      }
     }
   }
 
