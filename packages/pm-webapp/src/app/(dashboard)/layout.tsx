@@ -16,6 +16,9 @@ export default async function DashboardLayout({
           <span>CodeVision</span>
         </Link>
         <div className="flex items-center gap-4">
+          <Link href="/settings/team" className="text-sm text-white/60 hover:text-white transition-colors">
+            Settings
+          </Link>
           {user && (
             <span className="text-sm text-white/60 truncate max-w-[200px]">
               {user.email}

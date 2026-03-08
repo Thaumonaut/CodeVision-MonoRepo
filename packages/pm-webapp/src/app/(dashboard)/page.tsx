@@ -1,11 +1,14 @@
 import { redirect } from "next/navigation";
 import { getUserOrgs } from "@/lib/auth/index";
+
+export const dynamic = "force-dynamic";
 import { createServerClient } from "@/lib/supabase/server";
 import type { ProjectWithStats } from "@/lib/types";
 import { ProjectList } from "@/components/projects/ProjectList";
 import { ProjectKanban } from "@/components/projects/ProjectKanban";
 import { ViewToggle } from "@/components/projects/ViewToggle";
 import { createProject } from "./actions";
+import { NewProjectButton } from "./NewProjectButton";
 
 // Priority order for aggregate status derivation (higher index = higher priority)
 const STATUS_PRIORITY: string[] = [
@@ -37,14 +40,13 @@ interface PageProps {
 
 export default async function DashboardPage({ searchParams }: PageProps) {
   const orgs = await getUserOrgs();
-  const pmOrAdminOrgs = orgs.filter((o) => o.role === "pm" || o.role === "admin");
 
-  if (pmOrAdminOrgs.length === 0) {
-    redirect("/engineer-redirect");
+  if (orgs.length === 0) {
+    redirect("/onboarding");
   }
 
-  const orgId = pmOrAdminOrgs[0].org_id;
-  const isAdmin = pmOrAdminOrgs[0].role === "admin";
+  const orgId = orgs[0].org_id;
+  const isAdmin = orgs[0].role === "admin";
   const supabase = createServerClient();
 
   const { data: rawProjects } = await supabase
@@ -107,7 +109,10 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     "use server";
     const name = formData.get("name") as string;
     if (!name?.trim()) return;
-    await createProject(orgId, name.trim());
+    const description = (formData.get("description") as string) ?? undefined;
+    const setupRaw = formData.get("setup");
+    const setup = setupRaw === "true" || setupRaw === true;
+    await createProject(orgId, name.trim(), description, setup);
   }
 
   return (
@@ -116,49 +121,22 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         <h1 className="text-xl font-semibold text-white">Projects</h1>
         <div className="flex items-center gap-3">
           <ViewToggle currentView={view} />
-          {isAdmin && <NewProjectButton orgId={orgId} onSubmit={handleCreateProject} />}
+          {isAdmin && (
+            <NewProjectButton orgId={orgId} onSubmit={handleCreateProject} />
+          )}
         </div>
       </div>
 
       {view === "list" ? (
-        <ProjectList projects={projectsWithStats} orgId={orgId} />
+        <ProjectList
+          projects={projectsWithStats}
+          orgId={orgId}
+          canCreateProjects={isAdmin}
+          onCreateProject={handleCreateProject}
+        />
       ) : (
         <ProjectKanban projects={projectsWithStats} />
       )}
     </div>
-  );
-}
-
-function NewProjectButton({
-  orgId,
-  onSubmit,
-}: {
-  orgId: string;
-  onSubmit: (formData: FormData) => Promise<void>;
-}) {
-  return (
-    <details className="relative">
-      <summary className="list-none cursor-pointer px-4 py-2 bg-white text-black text-sm font-medium rounded-lg hover:bg-white/90 transition-colors select-none">
-        + New Project
-      </summary>
-      <div className="absolute right-0 top-full mt-2 w-72 bg-[#252525] border border-white/15 rounded-xl p-4 z-50 shadow-xl">
-        <p className="text-sm font-medium text-white mb-3">New Project</p>
-        <form action={onSubmit} className="flex flex-col gap-3">
-          <input type="hidden" name="orgId" value={orgId} />
-          <input
-            name="name"
-            placeholder="Project name"
-            required
-            className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30"
-          />
-          <button
-            type="submit"
-            className="w-full bg-white text-black text-sm font-medium py-2 rounded-lg hover:bg-white/90 transition-colors"
-          >
-            Create
-          </button>
-        </form>
-      </div>
-    </details>
   );
 }
