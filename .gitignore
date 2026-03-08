@@ -10,6 +10,17 @@ dist/
 # VS Code extension build artifacts
 *.vsix
 
+# pnpm
+.pnpm-store/
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Supabase
+supabase/.temp/
+
 # OS
 .DS_Store
 Thumbs.db
