@@ -1,0 +1,141 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getUser } from '@/lib/auth';
+import { createServerClient } from '@/lib/supabase/server';
+
+export async function POST(
+  req: NextRequest,
+  { params }: { params: { projectId: string; chronicleId: string } },
+) {
+  const user = await getUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const { projectId, chronicleId } = params;
+  const supabase = createServerClient();
+
+  const { data: chronicle } = await supabase
+    .from('chronicles')
+    .select('id, org_id, status, content_json')
+    .eq('id', chronicleId)
+    .eq('project_id', projectId)
+    .maybeSingle();
+
+  if (!chronicle) {
+    return NextResponse.json({ error: 'Chronicle not found' }, { status: 404 });
+  }
+
+  const { data: membership } = await supabase
+    .from('team_members')
+    .select('id, role')
+    .eq('user_id', user.id)
+    .eq('org_id', chronicle.org_id)
+    .maybeSingle();
+
+  if (!membership) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+
+  const body = await req.json().catch(() => ({})) as { orgId?: string; prdId?: string; erdId?: string };
+  const prdId = body.prdId;
+  const erdId = body.erdId;
+
+  if (!prdId || !erdId) {
+    return NextResponse.json({ error: 'prdId and erdId are required' }, { status: 400 });
+  }
+
+  const { data: prd } = await supabase
+    .from('prds')
+    .select('id, status, content_json, title')
+    .eq('id', prdId)
+    .eq('chronicle_id', chronicleId)
+    .maybeSingle();
+
+  if (!prd || prd.status !== 'approved') {
+    return NextResponse.json({ error: 'PRD not found or not approved' }, { status: 404 });
+  }
+
+  const { data: erd } = await supabase
+    .from('erds')
+    .select('id')
+    .eq('id', erdId)
+    .eq('chronicle_id', chronicleId)
+    .maybeSingle();
+
+  if (!erd) {
+    return NextResponse.json({ error: 'ERD not found for this chronicle' }, { status: 404 });
+  }
+
+  const chronicleContent = JSON.stringify(chronicle.content_json ?? {});
+  const prdContent = JSON.stringify(prd.content_json ?? {});
+
+  const { data: newJob, error: insertError } = await supabase
+    .from('ai_generation_jobs')
+    .insert({
+      org_id: chronicle.org_id,
+      project_id: projectId,
+      chronicle_id: chronicleId,
+      prd_id: prdId,
+      job_type: 'spec',
+      status: 'queued',
+      input_json: {
+        chronicle_content: chronicleContent,
+        prd_content: prdContent,
+        stage: 'spec',
+      },
+    })
+    .select('id')
+    .single();
+
+  if (insertError || !newJob) {
+    return NextResponse.json({ error: 'Failed to create generation job' }, { status: 500 });
+  }
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+  const serviceRoleKey =
+    process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY ?? '';
+
+  try {
+    const invokeRes = await fetch(`${supabaseUrl}/functions/v1/engineering-analyst`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${serviceRoleKey}`,
+      },
+      body: JSON.stringify({
+        org_id: chronicle.org_id,
+        project_id: projectId,
+        chronicle_id: chronicleId,
+        prd_id: prdId,
+        stage: 'spec',
+        erd_id: erdId,
+        job_id: newJob.id,
+      }),
+    });
+
+    const invokeData = (await invokeRes.json().catch(() => ({}))) as { status?: string; error?: string };
+    if (!invokeRes.ok || invokeData.status === 'failed') {
+      const errorMessage = invokeData.error ?? `Edge function returned ${invokeRes.status}`;
+      await supabase
+        .from('ai_generation_jobs')
+        .update({ status: 'failed', error_message: errorMessage, updated_at: new Date().toISOString() })
+        .eq('id', newJob.id);
+      return NextResponse.json(
+        { error: errorMessage, job_id: newJob.id, status: 'failed' },
+        { status: 502 },
+      );
+    }
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : 'Invocation failed';
+    await supabase
+      .from('ai_generation_jobs')
+      .update({ status: 'failed', error_message: errorMessage, updated_at: new Date().toISOString() })
+      .eq('id', newJob.id);
+    return NextResponse.json(
+      { error: errorMessage, job_id: newJob.id, status: 'failed' },
+      { status: 502 },
+    );
+  }
+
+  return NextResponse.json({ job_id: newJob.id, status: 'queued' });
+}

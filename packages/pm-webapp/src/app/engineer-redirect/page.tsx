@@ -4,13 +4,12 @@ export default function EngineerRedirectPage() {
       <div className="max-w-md w-full text-center">
         <div className="text-4xl mb-6">⬡</div>
         <h1 className="text-xl font-semibold text-white mb-3">
-          CodeVision for engineers lives in VS Code
+          CodeVision also works in VS Code
         </h1>
         <p className="text-white/50 text-sm leading-relaxed mb-8">
-          The PM dashboard is only available to project managers and admins.
-          Engineers access CodeVision directly through the VS Code extension,
-          where handoff packages and specifications are surfaced right in your
-          editor.
+          For implementation work, the VS Code extension gives you handoff
+          packages and specifications right in your editor. You can use both
+          surfaces — the web app for planning, the extension for implementation.
         </p>
         <a
           href="#"
@@ -18,9 +17,6 @@ export default function EngineerRedirectPage() {
         >
           Get the VS Code Extension
         </a>
-        <p className="text-white/20 text-xs mt-6">
-          If you believe you should have PM access, contact your workspace admin.
-        </p>
       </div>
     </div>
   );

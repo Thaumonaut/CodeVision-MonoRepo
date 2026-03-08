@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { DocumentRow } from "@/lib/types";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { PrdCreateButton } from "./PrdCreateButton";
 
 function formatRelativeTime(dateStr: string): string {
   const date = new Date(dateStr);
@@ -30,6 +31,7 @@ interface DocumentListProps {
   type: "chronicle" | "prd";
   projectId: string;
   onCreateDocument: (formData: FormData) => Promise<void>;
+  chronicles?: { id: string; title: string }[];
 }
 
 export function DocumentList({
@@ -37,6 +39,7 @@ export function DocumentList({
   type,
   projectId,
   onCreateDocument,
+  chronicles,
 }: DocumentListProps) {
   const label = type === "chronicle" ? "Chronicles" : "PRDs";
   const segment = type === "chronicle" ? "chronicles" : "prds";
@@ -51,15 +54,38 @@ export function DocumentList({
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-lg font-semibold text-white">{label}</h2>
-        <form action={onCreateDocument}>
-          <input type="hidden" name="type" value={type} />
-          <button
-            type="submit"
-            className="px-4 py-2 bg-white text-black text-sm font-medium rounded-lg hover:bg-white/90 transition-colors"
-          >
-            {newLabel}
-          </button>
-        </form>
+        {type === "chronicle" ? (
+          <form action={onCreateDocument}>
+            <input type="hidden" name="type" value={type} />
+            <button
+              type="submit"
+              className="px-4 py-2 bg-white text-black text-sm font-medium rounded-lg hover:bg-white/90 transition-colors"
+            >
+              {newLabel}
+            </button>
+          </form>
+        ) : type === "prd" && chronicles && chronicles.length > 0 ? (
+          <PrdCreateButton chronicles={chronicles} onCreateDocument={onCreateDocument} />
+        ) : (
+          <div className="flex flex-col items-end gap-1">
+            <button
+              type="button"
+              disabled
+              className="px-4 py-2 bg-white/20 text-white/50 text-sm font-medium rounded-lg cursor-not-allowed"
+            >
+              {newLabel}
+            </button>
+            <p className="text-white/40 text-xs text-right">
+              Create a Chronicle first to add PRDs.{" "}
+              <Link
+                href={`/projects/${projectId}`}
+                className="text-white/70 underline hover:text-white"
+              >
+                Go to Chronicles
+              </Link>
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Document rows */}

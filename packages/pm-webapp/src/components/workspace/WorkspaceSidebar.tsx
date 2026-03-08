@@ -5,7 +5,7 @@ interface WorkspaceSidebarProps {
   projectId: string;
   chronicleCount: number;
   prdCount: number;
-  activeSection: "chronicles" | "prds";
+  activeSection: "chronicles" | "prds" | "context";
 }
 
 export function WorkspaceSidebar({
@@ -27,6 +27,12 @@ export function WorkspaceSidebar({
       label: "PRDs",
       count: prdCount,
       href: `/projects/${projectId}?section=prds`,
+    },
+    {
+      key: "context" as const,
+      label: "Project Context",
+      count: undefined as number | undefined,
+      href: `/projects/${projectId}/context`,
     },
   ];
 
@@ -57,15 +63,17 @@ export function WorkspaceSidebar({
               }`}
             >
               <span>{item.label}</span>
-              <span
-                className={`text-xs px-1.5 py-0.5 rounded-full ${
-                  isActive
-                    ? "bg-white/15 text-white/80"
-                    : "bg-white/5 text-white/30"
-                }`}
-              >
-                {item.count}
-              </span>
+              {item.count !== undefined && (
+                <span
+                  className={`text-xs px-1.5 py-0.5 rounded-full ${
+                    isActive
+                      ? "bg-white/15 text-white/80"
+                      : "bg-white/5 text-white/30"
+                  }`}
+                >
+                  {item.count}
+                </span>
+              )}
             </Link>
           );
         })}

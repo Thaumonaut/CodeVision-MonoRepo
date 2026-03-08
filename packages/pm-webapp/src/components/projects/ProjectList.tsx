@@ -5,21 +5,49 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 interface ProjectListProps {
   projects: ProjectWithStats[];
   orgId: string;
+  canCreateProjects?: boolean;
+  onCreateProject: (formData: FormData) => Promise<void>;
 }
 
-export function ProjectList({ projects, orgId }: ProjectListProps) {
+export function ProjectList({
+  projects,
+  orgId,
+  canCreateProjects = false,
+  onCreateProject,
+}: ProjectListProps) {
   if (projects.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-24 text-center">
         <p className="text-white/50 text-sm mb-4">
-          No projects yet. Create your first project.
+          {canCreateProjects
+            ? "No projects yet. Create your first project."
+            : "No projects yet."}
         </p>
-        <Link
-          href={`/?modal=new-project&orgId=${orgId}`}
-          className="px-4 py-2 bg-white text-black text-sm font-medium rounded-lg hover:bg-white/90 transition-colors"
-        >
-          New Project
-        </Link>
+        {canCreateProjects && (
+          <details className="relative">
+            <summary className="list-none cursor-pointer px-4 py-2 bg-white text-black text-sm font-medium rounded-lg hover:bg-white/90 transition-colors select-none inline-block">
+              New Project
+            </summary>
+            <div className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-72 bg-[#252525] border border-white/15 rounded-xl p-4 z-50 shadow-xl">
+              <p className="text-sm font-medium text-white mb-3">New Project</p>
+              <form action={onCreateProject} className="flex flex-col gap-3">
+                <input type="hidden" name="orgId" value={orgId} />
+                <input
+                  name="name"
+                  placeholder="Project name"
+                  required
+                  className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-white/30"
+                />
+                <button
+                  type="submit"
+                  className="w-full bg-white text-black text-sm font-medium py-2 rounded-lg hover:bg-white/90 transition-colors"
+                >
+                  Create
+                </button>
+              </form>
+            </div>
+          </details>
+        )}
       </div>
     );
   }
