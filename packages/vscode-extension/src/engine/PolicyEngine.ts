@@ -112,6 +112,17 @@ export class PolicyEngine implements IPolicyEngine {
       }
 
       case "dpl_exit": {
+        const checklistComplete = context?.checklistComplete ?? false;
+        const aiReady = context?.aiReady ?? false;
+
+        if (checklistComplete && aiReady) {
+          return {
+            allowed: true,
+            severity: "none",
+            message: "",
+            requiresAcknowledgment: false,
+          };
+        }
         if (profile === "strict" || profile === "balanced") {
           return {
             allowed: false,
@@ -123,7 +134,7 @@ export class PolicyEngine implements IPolicyEngine {
         return {
           allowed: false,
           severity: "soft",
-          message: "Checklist incomplete. Acknowledge to proceed.",
+          message: "Checklist incomplete or AI not ready. Acknowledge to proceed.",
           requiresAcknowledgment: true,
         };
       }

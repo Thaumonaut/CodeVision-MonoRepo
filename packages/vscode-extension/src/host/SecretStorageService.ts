@@ -5,6 +5,9 @@ const OPENAI_API_KEY = "codevision.openaiApiKey";
 const SUPABASE_AUTH_TOKEN = "codevision.supabaseAuthToken";
 const SUPABASE_SESSION = "codevision.supabaseSession";
 
+// Canonical keys for multi-provider support
+const PROVIDER_KEY_PREFIX = "codevision.apiKey.";
+
 export class SecretStorageService {
   constructor(private readonly secrets: vscode.SecretStorage) {}
 
@@ -50,5 +53,27 @@ export class SecretStorageService {
   }
   async deleteSupabaseSession(): Promise<void> {
     return this.secrets.delete(SUPABASE_SESSION);
+  }
+
+  // Generic key access for arbitrary provider keys
+  async get(key: string): Promise<string | undefined> {
+    return this.secrets.get(key);
+  }
+  async set(key: string, value: string): Promise<void> {
+    return this.secrets.store(key, value);
+  }
+  async delete(key: string): Promise<void> {
+    return this.secrets.delete(key);
+  }
+
+  // OpenRouter API Key (canonical key)
+  async getOpenRouterKey(): Promise<string | undefined> {
+    return this.secrets.get(`${PROVIDER_KEY_PREFIX}openrouter`);
+  }
+  async setOpenRouterKey(key: string): Promise<void> {
+    return this.secrets.store(`${PROVIDER_KEY_PREFIX}openrouter`, key);
+  }
+  async deleteOpenRouterKey(): Promise<void> {
+    return this.secrets.delete(`${PROVIDER_KEY_PREFIX}openrouter`);
   }
 }

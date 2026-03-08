@@ -32,7 +32,7 @@ export class DPLStateMachine {
   advance(
     state: DPLState,
     profile: PolicyProfile,
-    options?: { explicitApproval?: boolean },
+    options?: { explicitApproval?: boolean; userAcknowledged?: boolean },
   ): { nextState: DPLState; gateResult: PolicyGateResult } {
     const currentIndex = PHASE_ORDER.indexOf(state.phase);
     const nextPhase = PHASE_ORDER[currentIndex + 1] as DPLPhase | undefined;
@@ -66,7 +66,16 @@ export class DPLStateMachine {
     if (state.phase === "constraint_validation") {
       const gateResult = this._gateConstraintValidation(state, profile);
       if (!gateResult.allowed) {
-        return { nextState: state, gateResult };
+        if (
+          profile === "relaxed" &&
+          gateResult.requiresAcknowledgment &&
+          options?.userAcknowledged === true
+        ) {
+          // Relaxed override: user has explicitly acknowledged the soft-block;
+          // allow the constraint_validation -> artifact_draft transition.
+        } else {
+          return { nextState: state, gateResult };
+        }
       }
     }
 

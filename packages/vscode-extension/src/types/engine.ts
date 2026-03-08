@@ -133,8 +133,11 @@ export interface HandoffService {
 }
 
 export interface GitService {
-  createERDBranch(featureSlug: string, erdId: string, handoffVersion: number): Promise<void>;
+  createERDBranch(featureSlug: string, erdId: string, handoffVersion: number): Promise<string>;
   commitHandoffFiles(handoffId: string, files: HandoffFile[]): Promise<string>;
+  commitFiles(files: Array<{ path: string; content: string }>, message: string): Promise<string>;
+  branchExists(branchName: string): Promise<boolean>;
+  getCurrentBranch(): Promise<string>;
   getCurrentBranchStatus(): Promise<BranchStatus>;
   detectDivergence(): Promise<DivergenceReport>;
 }
@@ -142,6 +145,8 @@ export interface GitService {
 export interface GateContext {
   hasApprovedDocuments?: boolean;
   isDiverged?: boolean;
+  checklistComplete?: boolean;
+  aiReady?: boolean;
 }
 
 export interface PolicyEngine {
@@ -154,5 +159,100 @@ export interface PolicyEngine {
 
 export interface AIRouter {
   call(persona: AIPersona, prompt: string, context: AIContext): Promise<AIResponse>;
-  getProviderForPersona(persona: AIPersona): AIProvider;
+  stream(persona: AIPersona, prompt: string, context: AIContext): AsyncIterable<import("../engine/providers/types.js").LLMStreamChunk>;
+  getProviderForPersona(persona: AIPersona): Promise<AIProvider>;
+  invalidateCache(documentId?: string): void;
+}
+
+// ---------------------------------------------------------------------------
+// Planner / DPL types
+// ---------------------------------------------------------------------------
+
+export interface PlannerOutput {
+  text_response: string;
+  checklist_updates: { item: string; complete: boolean }[];
+  readiness_state: "not_ready" | "ready";
+  unresolved_assumptions: string[];
+  artifact_proposal?: { erds: ERDProposal[]; specs: SpecProposal[] };
+}
+
+export interface ERDProposal {
+  title: string;
+  entities: string;
+  relationships: string;
+  constraints: string;
+}
+
+export interface SpecProposal {
+  title: string;
+  intent: string;
+  constraints: string;
+  tasks: string[];
+  acceptance: string[];
+}
+
+export interface PlanningSession {
+  sessionId: string;
+  handoffId: string;
+  chronicleId: string;
+  prdId: string;
+  handoffVersion: string;
+  phase: DPLPhase;
+  messages: import("./rpc.js").ChatMessage[];
+  checklistItems: DPLChecklistItem[];
+  isReady: boolean;
+  unresolvedAssumptions: string[];
+  chronicleContent: string;
+  prdContent: string;
+}
+
+// ---------------------------------------------------------------------------
+// Feature Session types
+// ---------------------------------------------------------------------------
+
+export type FeatureStage = "chronicle" | "prd" | "erd" | "spec" | "tasks";
+
+export type StageStatus = "locked" | "active" | "approved";
+
+export type StageStatuses = Record<FeatureStage, StageStatus>;
+
+export type PolicyProfileSnapshot = string;
+
+/** Lifecycle state of the active task within the "tasks" stage. */
+export type TaskLifecycleState = "idle" | "implementing" | "review_ready";
+
+/**
+ * Remote Supabase row IDs for each artifact type associated with this feature
+ * session. Persisted in meta.json so SyncService can look up the correct row
+ * without relying on a non-existent `feature_id` column.
+ */
+export interface FeatureRemoteIds {
+  chronicleId?: string;
+  prdId?: string;
+  erdId?: string;
+  /** handoff_id needed when creating a new ERD row */
+  handoffId?: string;
+  /** Maps local spec filename (without .md) → remote specs.id UUID */
+  specIds?: Record<string, string>;
+}
+
+export interface FeatureSession {
+  sessionId: string;
+  featureId: string;
+  projectId: string;
+  orgId: string;
+  currentStage: FeatureStage;
+  stageStatuses: StageStatuses;
+  policyProfileSnapshot: PolicyProfile;
+  messages: import("./rpc.js").ChatMessage[];
+  createdAt: string;
+  /** Remote Supabase row IDs — populated progressively as artifacts are synced. */
+  remoteIds?: FeatureRemoteIds;
+  /** Granular lifecycle state for the current task; only meaningful when currentStage === "tasks". */
+  taskLifecycleState?: TaskLifecycleState;
+}
+
+export interface StageTransitionResult {
+  allowed: boolean;
+  blockedReason?: string;
 }

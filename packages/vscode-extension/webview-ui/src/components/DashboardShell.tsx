@@ -1,44 +1,357 @@
-import type { DashboardState } from "../types/rpc.js";
+import { useState } from "react";
+import type { DashboardState, HandoffPackageSummary, ChatMessage, ChecklistItem, ERDSummary, SpecSummary, StageLockInfo, SyncConflictArtifact, WebActivityFeature } from "../types/rpc.js";
+import { HandoffQueue } from "./HandoffQueue.js";
+import { AIProviderSettings } from "./AIProviderSettings.js";
+import { PlanningSession } from "./PlanningSession.js";
+import { SpecReview } from "./SpecReview.js";
+import { StageIndicator } from "./StageIndicator.js";
+import { FeaturePipelineView } from "./FeaturePipelineView.js";
+import { ConflictResolver } from "./ConflictResolver.js";
+
+type ActiveTab = "dashboard" | "settings";
+
+interface PlanningSessionState {
+  sessionId: string;
+  handoffTitle: string;
+  chronicleTitle: string;
+  prdTitle: string;
+  prdVersion: string;
+  messages: ChatMessage[];
+  checklistItems: ChecklistItem[];
+  canGenerate: boolean;
+  blockedReason?: string;
+  requiresAcknowledgment: boolean;
+}
+
+interface FeatureSessionState {
+  sessionId: string;
+  featureId: string;
+  stages: StageLockInfo[];
+  currentStage: string;
+  stageLockState?: { blocked: boolean; blockedReason?: string };
+}
 
 interface Props {
   dashboardState: DashboardState;
+  handoffPackages: HandoffPackageSummary[];
+  activatingId: string | null;
+  failedActivations: Record<string, string>;
+  onActivate: (id: string) => void;
+  planningSession?: PlanningSessionState;
+  featureSession?: FeatureSessionState;
+  specsGenerated?: { erds: ERDSummary[]; specs: SpecSummary[] };
+  onSendMessage: (sessionId: string, message: string) => void;
+  onGenerateArtifacts: (sessionId: string, acknowledgedAssumptions?: string[]) => void;
+  onApproveSpec: (specId: string) => void;
+  onReturnToPlanning: (specId: string, reason: string) => void;
+  onNewFeature: () => void;
+  onSelectStage: (sessionId: string, stage: string) => void;
+  onAdvanceStage: (sessionId: string) => void;
+  isOffline?: boolean;
+  syncConflicts?: SyncConflictArtifact[];
+  onTriggerSync?: () => void;
+  onKeepLocal?: (artifactId: string) => void;
+  onKeepRemote?: (artifactId: string) => void;
+  onMerge?: (artifactId: string) => void;
+  webActivityFeatures?: WebActivityFeature[];
+  currentEngineerId?: string;
+  onSoftClaim?: (featureId: string, action: "claim" | "clear") => void;
 }
 
-export function DashboardShell({ dashboardState }: Props) {
+function getStatusColor(status: WebActivityFeature["status"]): string {
+  switch (status) {
+    case "Drafting": return "#666";
+    case "Awaiting Review": return "#d4a017";
+    case "Approving/Syncing": return "#c87800";
+    case "Approved": return "#4caf50";
+    case "Handoff Queued": return "#4a9eff";
+    case "Activated": return "#9c6bf7";
+    default: return "#666";
+  }
+}
+
+function getInitials(name: string): string {
+  return name
+    .split(" ")
+    .map(w => w[0] ?? "")
+    .join("")
+    .toUpperCase()
+    .slice(0, 2);
+}
+
+interface WebActivitySectionProps {
+  features: WebActivityFeature[];
+  currentEngineerId?: string;
+  onSoftClaim?: (featureId: string, action: "claim" | "clear") => void;
+}
+
+function WebActivitySection({ features, currentEngineerId, onSoftClaim }: WebActivitySectionProps) {
+  const [optimisticClaims, setOptimisticClaims] = useState<Record<string, boolean>>({});
+
+  function isClaimed(feature: WebActivityFeature): boolean {
+    if (optimisticClaims[feature.chronicleId] !== undefined) {
+      return optimisticClaims[feature.chronicleId];
+    }
+    return feature.softClaims.some(c => c.engineerId === currentEngineerId && c.status === "active");
+  }
+
+  function handleToggle(feature: WebActivityFeature) {
+    if (!onSoftClaim) return;
+    const claimed = isClaimed(feature);
+    setOptimisticClaims(prev => ({ ...prev, [feature.chronicleId]: !claimed }));
+    onSoftClaim(feature.chronicleId, claimed ? "clear" : "claim");
+  }
+
+  return (
+    <div style={webActivityStyles.section}>
+      <p style={webActivityStyles.sectionHeader}>Web Activity</p>
+      {features.map(feature => (
+        <div key={feature.chronicleId} style={webActivityStyles.card}>
+          <div style={webActivityStyles.cardHeader}>
+            <span style={webActivityStyles.featureTitle} title={feature.chronicleTitle}>
+              {feature.chronicleTitle}
+            </span>
+            <span
+              style={{
+                ...webActivityStyles.statusBadge,
+                backgroundColor: `${getStatusColor(feature.status)}22`,
+                color: getStatusColor(feature.status),
+                borderColor: `${getStatusColor(feature.status)}55`,
+              }}
+            >
+              {feature.status}
+            </span>
+          </div>
+          <div style={webActivityStyles.cardFooter}>
+            <div style={webActivityStyles.avatarRow}>
+              {feature.softClaims.filter(c => c.status === "active").map(claim => (
+                <span
+                  key={claim.engineerId}
+                  style={webActivityStyles.avatar}
+                  title={claim.engineerName}
+                >
+                  {getInitials(claim.engineerName)}
+                </span>
+              ))}
+            </div>
+            {onSoftClaim && (
+              <button
+                style={{
+                  ...webActivityStyles.claimBtn,
+                  ...(isClaimed(feature) ? webActivityStyles.claimBtnActive : {}),
+                }}
+                onClick={() => handleToggle(feature)}
+              >
+                {isClaimed(feature) ? "Unclaim" : "Claim"}
+              </button>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function DashboardShell({
+  dashboardState,
+  handoffPackages,
+  activatingId,
+  failedActivations,
+  onActivate,
+  planningSession,
+  featureSession,
+  specsGenerated,
+  onSendMessage,
+  onGenerateArtifacts,
+  onApproveSpec,
+  onReturnToPlanning,
+  onNewFeature,
+  onSelectStage,
+  onAdvanceStage,
+  isOffline = false,
+  syncConflicts = [],
+  onTriggerSync,
+  onKeepLocal,
+  onKeepRemote,
+  onMerge,
+  webActivityFeatures = [],
+  currentEngineerId,
+  onSoftClaim,
+}: Props) {
+  const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
+  const hasActiveHandoff = Boolean(dashboardState.activeHandoffId);
+  const hasQueue = handoffPackages.length > 0;
+
+  const sidebarTitle = planningSession ? "Planning Session" : featureSession ? "Feature Pipeline" : "Chat";
+
   return (
     <div style={styles.root}>
-      {/* Left sidebar — Chat / navigation */}
+      {/* Left sidebar */}
       <aside style={styles.sidebar}>
         <div style={styles.sidebarHeader}>
-          <span style={styles.sidebarTitle}>Chat</span>
+          <span style={styles.sidebarTitle}>{sidebarTitle}</span>
         </div>
-        <div style={styles.sidebarPlaceholder}>
-          <p style={styles.placeholderText}>Chat sidebar coming in a future task.</p>
-        </div>
+        {featureSession && !planningSession ? (
+          <>
+            <StageIndicator
+              stages={featureSession.stages}
+              currentStage={featureSession.currentStage}
+              onSelectStage={stage => onSelectStage(featureSession.sessionId, stage)}
+            />
+            {featureSession.stageLockState?.blocked && (
+              <div style={styles.stageLockError}>
+                <p style={styles.stageLockErrorText}>
+                  {featureSession.stageLockState.blockedReason ?? "Stage is locked"}
+                </p>
+              </div>
+            )}
+            <div style={styles.advanceStageContainer}>
+              <button
+                style={{
+                  ...styles.advanceStageBtn,
+                  ...(featureSession.currentStage === "tasks" ? styles.advanceStageBtnDisabled : {}),
+                }}
+                disabled={featureSession.currentStage === "tasks"}
+                onClick={() => onAdvanceStage(featureSession.sessionId)}
+              >
+                Advance Stage →
+              </button>
+            </div>
+            <div style={styles.sidebarPlaceholder}>
+              <p style={styles.placeholderText}>Chat will appear here when feature AI is active.</p>
+            </div>
+          </>
+        ) : planningSession ? (
+          <PlanningSession
+            sessionId={planningSession.sessionId}
+            handoffTitle={planningSession.handoffTitle}
+            messages={planningSession.messages}
+            checklistItems={planningSession.checklistItems}
+            canGenerate={planningSession.canGenerate}
+            blockedReason={planningSession.blockedReason}
+            requiresAcknowledgment={planningSession.requiresAcknowledgment}
+            onSendMessage={msg => onSendMessage(planningSession.sessionId, msg)}
+            onGenerateArtifacts={ack => onGenerateArtifacts(planningSession.sessionId, ack)}
+          />
+        ) : (
+          <div style={styles.sidebarPlaceholder}>
+            <p style={styles.placeholderText}>Chat sidebar coming in a future task.</p>
+          </div>
+        )}
       </aside>
 
       {/* Main content area */}
-      <main style={styles.main}>
-        {dashboardState.activeHandoffId ? (
-          <div style={styles.activeHandoff}>
-            <p style={styles.activeLabel}>Active Handoff</p>
-            <p style={styles.activeId}>{dashboardState.activeHandoffId}</p>
-          </div>
-        ) : (
-          <div style={styles.emptyState}>
-            <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path
-                d="M20 4L34 12V28L20 36L6 28V12L20 4Z"
-                stroke="#444"
-                strokeWidth="1.5"
-                fill="none"
-              />
-            </svg>
-            <p style={styles.emptyTitle}>No active handoff</p>
-            <p style={styles.emptyDesc}>Activate a handoff package to begin coordinating.</p>
+      <div style={styles.contentArea}>
+        {/* Offline banner */}
+        {isOffline && (
+          <div style={styles.offlineBanner}>
+            <span style={styles.offlineBannerText}>⚠ Working in local-only mode.</span>
+            <button style={styles.offlineBannerBtn} onClick={onTriggerSync}>
+              Connect to sync
+            </button>
           </div>
         )}
-      </main>
+
+        {/* Tab bar */}
+        <div style={styles.tabBar}>
+          <button
+            style={{ ...styles.tab, ...(activeTab === "dashboard" ? styles.tabActive : {}) }}
+            onClick={() => setActiveTab("dashboard")}
+          >
+            Dashboard
+          </button>
+          <button
+            style={{ ...styles.tab, ...(activeTab === "settings" ? styles.tabActive : {}) }}
+            onClick={() => setActiveTab("settings")}
+          >
+            Settings
+          </button>
+          <button
+            style={styles.newFeatureBtn}
+            onClick={onNewFeature}
+          >
+            + New Feature
+          </button>
+        </div>
+
+        <main style={activeTab === "settings" ? styles.main : styles.mainFill}>
+          {activeTab === "settings" ? (
+            <AIProviderSettings />
+          ) : syncConflicts.length > 0 ? (
+            <ConflictResolver
+              conflicts={syncConflicts}
+              onKeepLocal={onKeepLocal ?? (() => undefined)}
+              onKeepRemote={onKeepRemote ?? (() => undefined)}
+              onMerge={onMerge ?? (() => undefined)}
+            />
+          ) : featureSession && !specsGenerated ? (
+            <FeaturePipelineView
+              featureId={featureSession.featureId}
+              stages={featureSession.stages}
+              currentStage={featureSession.currentStage}
+              onSelectStage={stage => onSelectStage(featureSession.sessionId, stage)}
+            />
+          ) : specsGenerated ? (
+            <SpecReview
+              erds={specsGenerated.erds}
+              specs={specsGenerated.specs}
+              onApproveSpec={onApproveSpec}
+              onReturnToPlanning={onReturnToPlanning}
+            />
+          ) : hasActiveHandoff && planningSession ? (
+            <div style={{ ...styles.activeHandoff, opacity: 0.3 }}>
+              <p style={styles.activeLabel}>Active Handoff</p>
+              <p style={styles.activeId}>{dashboardState.activeHandoffId}</p>
+              {planningSession && (
+                <>
+                  <p style={{ ...styles.activeLabel, marginTop: 12 }}>
+                    {planningSession.chronicleTitle}
+                  </p>
+                  <p style={{ fontSize: 13, color: "#aaa", margin: "4px 0 0" }}>
+                    {planningSession.prdTitle} · v{planningSession.prdVersion}
+                  </p>
+                </>
+              )}
+            </div>
+          ) : hasActiveHandoff ? (
+            <div style={styles.activeHandoff}>
+              <p style={styles.activeLabel}>Active Handoff</p>
+              <p style={styles.activeId}>{dashboardState.activeHandoffId}</p>
+            </div>
+          ) : hasQueue || webActivityFeatures.length > 0 ? (
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "auto" }}>
+              {webActivityFeatures.length > 0 && (
+                <WebActivitySection
+                  features={webActivityFeatures}
+                  currentEngineerId={currentEngineerId}
+                  onSoftClaim={onSoftClaim}
+                />
+              )}
+              {hasQueue && (
+                <HandoffQueue
+                  packages={handoffPackages}
+                  activatingId={activatingId}
+                  failedActivations={failedActivations}
+                  onActivate={onActivate}
+                />
+              )}
+            </div>
+          ) : (
+            <div style={styles.emptyState}>
+              <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path
+                  d="M20 4L34 12V28L20 36L6 28V12L20 4Z"
+                  stroke="#444"
+                  strokeWidth="1.5"
+                  fill="none"
+                />
+              </svg>
+              <p style={styles.emptyTitle}>No active handoff</p>
+              <p style={styles.emptyDesc}>Activate a handoff package to begin coordinating.</p>
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
@@ -59,10 +372,12 @@ const styles: Record<string, React.CSSProperties> = {
     borderRight: "1px solid #2a2a2a",
     display: "flex",
     flexDirection: "column",
+    overflow: "hidden",
   },
   sidebarHeader: {
     padding: "16px 18px 12px",
     borderBottom: "1px solid #2a2a2a",
+    flexShrink: 0,
   },
   sidebarTitle: {
     fontSize: "11px",
@@ -85,6 +400,84 @@ const styles: Record<string, React.CSSProperties> = {
     lineHeight: "1.5",
     margin: 0,
   },
+  contentArea: {
+    flex: 1,
+    display: "flex",
+    flexDirection: "column",
+    overflow: "hidden",
+  },
+  tabBar: {
+    display: "flex",
+    alignItems: "center",
+    borderBottom: "1px solid #2a2a2a",
+    padding: "0 16px",
+    flexShrink: 0,
+  },
+  newFeatureBtn: {
+    marginLeft: "auto",
+    background: "#7C6AF7",
+    border: "none",
+    borderRadius: "5px",
+    color: "#fff",
+    cursor: "pointer",
+    fontSize: "11px",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+    fontWeight: 600,
+    padding: "4px 10px",
+    letterSpacing: "0.02em",
+  },
+  advanceStageContainer: {
+    padding: "8px 12px",
+    flexShrink: 0,
+  },
+  advanceStageBtn: {
+    width: "100%",
+    background: "#7C6AF7",
+    border: "none",
+    borderRadius: "5px",
+    color: "#fff",
+    cursor: "pointer",
+    fontSize: "11px",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+    fontWeight: 600,
+    padding: "6px 10px",
+    letterSpacing: "0.02em",
+    textAlign: "center" as const,
+  },
+  advanceStageBtnDisabled: {
+    opacity: 0.35,
+    cursor: "not-allowed",
+  },
+  stageLockError: {
+    padding: "8px 12px",
+    margin: "0 12px 4px",
+    backgroundColor: "rgba(224, 100, 64, 0.12)",
+    border: "1px solid rgba(224, 100, 64, 0.3)",
+    borderRadius: "6px",
+    flexShrink: 0,
+  },
+  stageLockErrorText: {
+    margin: 0,
+    fontSize: "11px",
+    color: "#e06440",
+    lineHeight: "1.4",
+  },
+  tab: {
+    background: "none",
+    border: "none",
+    borderBottom: "2px solid transparent",
+    color: "#888",
+    cursor: "pointer",
+    fontSize: "12px",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+    fontWeight: 500,
+    padding: "10px 12px",
+    marginBottom: "-1px",
+  },
+  tabActive: {
+    borderBottomColor: "#7C6AF7",
+    color: "#e0e0e0",
+  },
   main: {
     flex: 1,
     display: "flex",
@@ -92,6 +485,11 @@ const styles: Record<string, React.CSSProperties> = {
     justifyContent: "center",
     padding: "32px",
     overflow: "auto",
+  },
+  mainFill: {
+    flex: 1,
+    display: "flex",
+    overflow: "hidden",
   },
   emptyState: {
     display: "flex",
@@ -117,6 +515,9 @@ const styles: Record<string, React.CSSProperties> = {
     display: "flex",
     flexDirection: "column",
     gap: "6px",
+    padding: "32px",
+    alignSelf: "center",
+    margin: "auto",
   },
   activeLabel: {
     margin: 0,
@@ -131,5 +532,121 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: "18px",
     fontWeight: 600,
     color: "#ffffff",
+  },
+  offlineBanner: {
+    display: "flex",
+    alignItems: "center",
+    gap: "12px",
+    padding: "8px 12px",
+    margin: "0 12px 0",
+    marginTop: "8px",
+    backgroundColor: "rgba(224, 160, 64, 0.12)",
+    border: "1px solid rgba(224, 160, 64, 0.3)",
+    borderRadius: "6px",
+    flexShrink: 0,
+  },
+  offlineBannerText: {
+    fontSize: "12px",
+    color: "#e0a040",
+    flex: 1,
+  },
+  offlineBannerBtn: {
+    background: "none",
+    border: "1px solid rgba(224, 160, 64, 0.5)",
+    borderRadius: "4px",
+    color: "#e0a040",
+    cursor: "pointer",
+    fontSize: "11px",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+    fontWeight: 600,
+    padding: "3px 10px",
+    letterSpacing: "0.02em",
+  },
+};
+
+const webActivityStyles: Record<string, React.CSSProperties> = {
+  section: {
+    padding: "12px 16px",
+    borderBottom: "1px solid #2a2a2a",
+  },
+  sectionHeader: {
+    margin: "0 0 8px",
+    fontSize: "10px",
+    fontWeight: 700,
+    letterSpacing: "0.1em",
+    textTransform: "uppercase" as const,
+    color: "#555",
+  },
+  card: {
+    backgroundColor: "#1a1a1a",
+    border: "1px solid #2a2a2a",
+    borderRadius: "6px",
+    padding: "8px 10px",
+    marginBottom: "6px",
+  },
+  cardHeader: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "8px",
+    marginBottom: "6px",
+  },
+  featureTitle: {
+    fontSize: "12px",
+    fontWeight: 600,
+    color: "#e0e0e0",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap" as const,
+    flex: 1,
+  },
+  statusBadge: {
+    fontSize: "10px",
+    fontWeight: 600,
+    padding: "1px 6px",
+    borderRadius: "4px",
+    border: "1px solid",
+    flexShrink: 0,
+    whiteSpace: "nowrap" as const,
+  },
+  cardFooter: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "6px",
+  },
+  avatarRow: {
+    display: "flex",
+    gap: "4px",
+    flex: 1,
+  },
+  avatar: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: "20px",
+    height: "20px",
+    borderRadius: "50%",
+    backgroundColor: "#3a3a5c",
+    color: "#9c8af7",
+    fontSize: "9px",
+    fontWeight: 700,
+  },
+  claimBtn: {
+    background: "none",
+    border: "1px solid #3a3a3a",
+    borderRadius: "4px",
+    color: "#777",
+    cursor: "pointer",
+    fontSize: "10px",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+    fontWeight: 600,
+    padding: "2px 8px",
+    flexShrink: 0,
+  },
+  claimBtnActive: {
+    borderColor: "#7C6AF7",
+    color: "#9c8af7",
+    backgroundColor: "rgba(124, 106, 247, 0.1)",
   },
 };
