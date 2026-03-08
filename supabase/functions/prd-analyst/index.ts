@@ -1,0 +1,638 @@
+import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+const PRD_SECTIONS = [
+  { key: 'whatIsThis', label: 'What Is This', description: 'One-paragraph summary of the feature or product being defined.' },
+  { key: 'contextAndIncentive', label: 'Context & Incentive', description: 'Why are we building this now? What business or user need drives it?' },
+  { key: 'goals', label: 'Goals', description: 'Measurable outcomes this feature should achieve. Use specific, verifiable metrics.' },
+  { key: 'nonGoals', label: 'Non-Goals', description: 'Explicitly what this feature will NOT do. Scope boundaries.' },
+  { key: 'chronicleReference', label: 'Chronicle Reference', description: 'Link or summary of the approved Chronicle(s) this PRD is based on.' },
+  { key: 'userFlow', label: 'User Flow', description: 'Step-by-step description of the complete user interaction from trigger to completion.' },
+  { key: 'featureDetails', label: 'Feature Details', description: 'Detailed specification of each component, interaction, and state in the feature.' },
+  { key: 'edgeCases', label: 'Edge Cases', description: 'At least 3 edge cases with expected system behavior for each.' },
+  { key: 'risksAndMitigation', label: 'Risks & Mitigation', description: 'Technical, product, and user risks with mitigation strategies.' },
+  { key: 'scopingAndTimeline', label: 'Scoping & Timeline', description: 'Estimated complexity, phases, milestones, and delivery timeline.' },
+  { key: 'conceptMocks', label: 'Concept Mocks', description: 'Wireframes, sketches, or design references. Can be descriptive if no visual exists.' },
+  { key: 'research', label: 'Research', description: 'Supporting data, user research, competitive analysis, or prior experiments.' },
+  { key: 'tbdAndFuture', label: 'TBD & Future', description: 'Open questions, deferred decisions, and future enhancement ideas.' },
+];
+
+const CHECKLIST_ITEMS = [
+  { item: 'linkedAndApprovedChronicle', label: 'Linked & approved Chronicle' },
+  { item: 'measurableGoals', label: 'Measurable goals stated' },
+  { item: 'nonGoalsExplicit', label: 'Non-goals explicit' },
+  { item: 'userFlowComplete', label: 'User flow complete' },
+  { item: 'top3EdgeCases', label: 'Top 3 edge cases covered' },
+  { item: 'noBlankRequiredSections', label: 'No blank required sections' },
+];
+
+const EMIT_STRUCTURED_SCHEMA = {
+  type: 'object' as const,
+  properties: {
+    question: {
+      type: 'object' as const,
+      properties: {
+        questionId: { type: 'string' as const, description: 'Unique id for this question' },
+        question: { type: 'string' as const, description: 'Question text' },
+        step: { type: 'number' as const },
+        totalSteps: { type: 'number' as const },
+        extensionStepsRemaining: { type: 'number' as const },
+        section: { type: 'string' as const },
+        options: {
+          type: 'array' as const,
+          items: {
+            type: 'object' as const,
+            properties: {
+              id: { type: 'string' as const },
+              label: { type: 'string' as const },
+              value: { type: 'string' as const },
+            },
+          },
+        },
+        allowFreeText: { type: 'boolean' as const },
+      },
+    },
+    document_patches: {
+      type: 'array' as const,
+      items: {
+        type: 'object' as const,
+        properties: {
+          patch_id: { type: 'string' as const },
+          base_revision: { type: 'number' as const },
+          seq: { type: 'number' as const },
+          section: { type: 'string' as const },
+          field: { type: 'string' as const },
+          value: { type: 'string' as const },
+        },
+      },
+    },
+    checklist_updates: {
+      type: 'array' as const,
+      items: {
+        type: 'object' as const,
+        properties: {
+          item: { type: 'string' as const },
+          complete: { type: 'boolean' as const },
+        },
+      },
+    },
+    readiness: { type: 'boolean' as const },
+  },
+};
+
+function buildSystemPrompt(
+  documentSnapshot: Record<string, string>,
+  projectContext: { brief?: string; constitution?: Record<string, string> | null; tech_stack?: string[] } | null,
+  constitutionSections: string[] = ['architectural'],
+): string {
+  let constitutionBlock = '';
+  if (projectContext?.constitution && typeof projectContext.constitution === 'object') {
+    const parts: string[] = [];
+    const keys = ['architectural', 'security', 'design_system', 'testing', 'immutability'] as const;
+    for (const key of keys) {
+      const val = projectContext.constitution[key];
+      if (typeof val === 'string' && val.trim()) {
+        if (constitutionSections.includes(key)) {
+          parts.push(`**${key}**:\n${val}`);
+        } else {
+          parts.push(`**${key}**: (brief) ${val.slice(0, 200)}${val.length > 200 ? '…' : ''}`);
+        }
+      }
+    }
+    if (parts.length) constitutionBlock = `PROJECT CONSTITUTION — these constraints govern all decisions:\n${parts.join('\n\n')}\n\n`;
+  }
+
+  const hasContext =
+    projectContext &&
+    (projectContext.brief ||
+      (projectContext.constitution && Object.keys(projectContext.constitution).length > 0) ||
+      (projectContext.tech_stack && projectContext.tech_stack.length > 0));
+  const projectContextBlock = hasContext
+    ? `PROJECT BRIEF:\n${projectContext!.brief ?? ''}\n\n${constitutionBlock}Tech stack: ${(projectContext!.tech_stack ?? []).join(', ')}\n\n---\n`
+    : '(No project brief or constitution defined yet. Consider setting up the project context to improve AI responses.)\n\n';
+
+  const sectionDescriptions = PRD_SECTIONS
+    .map(s => `- **${s.label}** (\`${s.key}\`): ${s.description}`)
+    .join('\n');
+
+  const checklistDescriptions = CHECKLIST_ITEMS
+    .map(c => `- \`${c.item}\`: ${c.label}`)
+    .join('\n');
+
+  const snapshotStr = JSON.stringify(documentSnapshot, null, 2);
+  const chronicleContext = documentSnapshot.chronicle_context ?? null;
+  const chronicleSection = chronicleContext
+    ? `\n## Chronicle Context (Pre-Approved)\n\n${chronicleContext}\n\nDo NOT re-ask Chronicle-level questions. The Chronicle has already been approved. Focus exclusively on product definition.`
+    : '';
+
+  const toolInstruction = `You MUST call the \`emit_structured\` tool at the end of each response with your structured output. The tool accepts a single object with:
+- \`question\` (optional): If you are asking a focused follow-up, provide { questionId, question, step, totalSteps, extensionStepsRemaining?, section, options?, allowFreeText }. Generate options from Chronicle context and PRD section needs (goals, nonGoals, edgeCases, risksAndMitigation, etc.).
+- \`document_patches\`: array of { patch_id, base_revision, seq, section, field, value } when proposing content.
+- \`checklist_updates\`: array of { item, complete } reflecting checklist state.
+- \`readiness\` (optional): true when the PRD is ready for engineering.`;
+
+  const ollamaInstruction = `\n\nIMPORTANT: If you cannot use tools, at the very end of your response (after all conversational text) append exactly:\n\n---STRUCTURED---\n<valid JSON object with keys: question?, document_patches, checklist_updates, readiness?>\n\nNever omit the ---STRUCTURED--- block.`;
+
+  return `${projectContextBlock}You are the PRD Analyst — a structured interviewer helping a product manager author a high-quality Product Requirements Document (PRD).
+
+A PRD translates an approved Chronicle into a precise product specification that engineers can implement. Your role is to guide the PM through completing all sections via focused, product-oriented questions.
+${chronicleSection}
+
+## PRD Sections
+
+${sectionDescriptions}
+
+## Readiness Checklist
+
+The following conditions must be met for the PRD to be considered ready for engineering:
+${checklistDescriptions}
+
+## Current Document Snapshot
+
+\`\`\`json
+${snapshotStr}
+\`\`\`
+
+## DPL Loop Rules
+
+- Ask one focused question at a time, targeting empty or incomplete sections.
+- Do not re-ask Chronicle-level questions about persona, journey, or emotional moments — those are already captured.
+- You cannot self-terminate. When all checklist items are satisfied, signal readiness and await PM confirmation.
+- Never fabricate requirements — only suggest based on context; the PM confirms.
+
+## Output
+
+Respond naturally in conversational prose. ${toolInstruction}${ollamaInstruction}`;
+}
+
+async function callLLMStream(
+  provider: string,
+  apiKey: string,
+  model: string,
+  baseUrl: string | undefined,
+  systemPrompt: string,
+  userMessage: string,
+  history: Array<{ role: string; content: string }>,
+): Promise<ReadableStream<Uint8Array>> {
+  const tools = [{
+    name: 'emit_structured',
+    description: 'Emit structured output: question card, document patches, checklist updates, readiness.',
+    input_schema: EMIT_STRUCTURED_SCHEMA,
+  }];
+
+  if (provider === 'anthropic') {
+    const messages = [...history, { role: 'user' as const, content: userMessage }];
+    const response = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 2048,
+        system: systemPrompt,
+        messages,
+        tools,
+        tool_choice: { type: 'auto' as const },
+        stream: true,
+      }),
+    });
+    if (!response.body) throw new Error('No body from Anthropic');
+    return response.body;
+  }
+
+  if (provider === 'openai') {
+    const messages = [{ role: 'system' as const, content: systemPrompt }, ...history, { role: 'user' as const, content: userMessage }];
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        messages,
+        tools: [{ type: 'function' as const, function: { name: 'emit_structured', description: 'Emit structured output', parameters: EMIT_STRUCTURED_SCHEMA } }],
+        tool_choice: 'auto' as const,
+        stream: true,
+      }),
+    });
+    if (!response.body) throw new Error('No body from OpenAI');
+    return response.body;
+  }
+
+  if (provider === 'openrouter') {
+    const endpoint = `${baseUrl ?? 'https://openrouter.ai/api/v1'}/chat/completions`;
+    const messages = [{ role: 'system' as const, content: systemPrompt }, ...history, { role: 'user' as const, content: userMessage }];
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': 'https://codevision.ai',
+        'X-Title': 'CodeVision',
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        tools: [{ type: 'function' as const, function: { name: 'emit_structured', description: 'Emit structured output', parameters: EMIT_STRUCTURED_SCHEMA } }],
+        tool_choice: 'auto' as const,
+        stream: true,
+      }),
+    });
+    if (!response.body) throw new Error('No body from OpenRouter');
+    return response.body;
+  }
+
+  if (provider === 'ollama') {
+    const endpoint = `${baseUrl ?? 'http://localhost:11434'}/api/chat`;
+    const messages = [{ role: 'system' as const, content: systemPrompt }, ...history, { role: 'user' as const, content: userMessage }];
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages, stream: true }),
+    });
+    if (!response.body) throw new Error('No body from Ollama');
+    return response.body;
+  }
+
+  throw new Error(`Unknown LLM provider: ${provider}`);
+}
+
+type AIStructuredBlock = {
+  question?: {
+    questionId: string;
+    question: string;
+    step: number;
+    totalSteps: number;
+    extensionStepsRemaining?: number;
+    section: string;
+    options?: { id: string; label: string; value: string }[];
+    allowFreeText?: boolean;
+  };
+  document_patches?: { patch_id: string; base_revision: number; seq: number; section: string; field: string; value: string }[];
+  checklist_updates?: { item: string; complete: boolean }[];
+  readiness?: boolean;
+};
+
+serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') {
+    return new Response(null, {
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      },
+    });
+  }
+
+  const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+  const envProvider = Deno.env.get('LLM_PROVIDER') ?? 'anthropic';
+  const envApiKey = Deno.env.get('LLM_API_KEY') ?? '';
+  const envModel = Deno.env.get('LLM_MODEL') ?? (envProvider === 'anthropic' ? 'claude-3-5-sonnet-20241022' : 'gpt-4o');
+  const envBaseUrl = Deno.env.get('LLM_BASE_URL');
+
+  const body = await req.json();
+  const {
+    session_id,
+    document_id,
+    project_id,
+    user_message,
+    document_snapshot,
+    current_revision,
+    constitution_sections = ['architectural'],
+  } = body as {
+    session_id?: string;
+    document_id: string;
+    project_id?: string;
+    user_message: string;
+    document_snapshot: Record<string, string>;
+    current_revision: number;
+    constitution_sections?: string[];
+  };
+
+  const supabase = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+
+  let llmProvider = envProvider;
+  let llmApiKey = envApiKey;
+  let llmModel = envModel;
+  let llmBaseUrl: string | undefined = envBaseUrl;
+
+  const { data: prd } = await supabase
+    .from('prds')
+    .select('org_id')
+    .eq('id', document_id)
+    .maybeSingle();
+
+  if (prd?.org_id) {
+    const { data: orgConfig } = await supabase
+      .from('org_ai_config')
+      .select('provider, model, api_key_encrypted, base_url')
+      .eq('org_id', prd.org_id)
+      .maybeSingle();
+
+    if (orgConfig) {
+      llmProvider = orgConfig.provider ?? envProvider;
+      llmModel = orgConfig.model ?? envModel;
+      llmBaseUrl = orgConfig.base_url ?? envBaseUrl;
+      if (orgConfig.api_key_encrypted) {
+        llmApiKey = orgConfig.api_key_encrypted;
+      }
+    }
+  }
+
+  let projectContext: { brief?: string; constitution?: Record<string, string> | null; tech_stack?: string[] } | null = null;
+  if (project_id) {
+    const { data: ctx } = await supabase
+      .from('project_context')
+      .select('brief, constitution, tech_stack')
+      .eq('project_id', project_id)
+      .limit(1)
+      .maybeSingle();
+    if (ctx) {
+      projectContext = {
+        brief: ctx.brief ?? undefined,
+        constitution: ctx.constitution as Record<string, string> | null ?? null,
+        tech_stack: ctx.tech_stack ?? undefined,
+      };
+    }
+  }
+
+  let history: Array<{ role: string; content: string }> = [];
+  const continuationSessionId = document_snapshot.continuation_session_id;
+  if (continuationSessionId) {
+    const { data: chronicleSession } = await supabase
+      .from('chat_sessions')
+      .select('messages_json')
+      .eq('id', continuationSessionId)
+      .maybeSingle();
+    if (chronicleSession?.messages_json) {
+      const chronicleMessages = (chronicleSession.messages_json as Array<{ role: string; content: string; timestamp: string }>)
+        .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+      history = [
+        ...chronicleMessages,
+        { role: 'assistant', content: 'Chronicle approved. Ready to define what we\'re building?' },
+      ];
+    }
+  } else if (session_id) {
+    const { data: session } = await supabase
+      .from('chat_sessions')
+      .select('messages_json')
+      .eq('id', session_id)
+      .maybeSingle();
+    if (session?.messages_json) {
+      history = (session.messages_json as Array<{ role: string; content: string; timestamp: string }>)
+        .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+    }
+  } else if (document_snapshot.chronicle_context) {
+    history = [
+      {
+        role: 'assistant',
+        content: `I've reviewed the approved Chronicle. The user journey is well-documented. Let's now define what we're building. What should this feature accomplish for the user?`,
+      },
+    ];
+  }
+
+  const systemPrompt = buildSystemPrompt(document_snapshot, projectContext, constitution_sections);
+
+  let llmStream: ReadableStream<Uint8Array>;
+  try {
+    llmStream = await callLLMStream(llmProvider, llmApiKey, llmModel, llmBaseUrl, systemPrompt, user_message, history);
+  } catch (err) {
+    return new Response(JSON.stringify({ error: String(err) }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+
+  let fullText = '';
+  let toolInputBuffer = '';
+  let buffer = '';
+
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+
+  async function emitStructured(block: AIStructuredBlock) {
+    if (block.checklist_updates?.length) {
+      for (const u of block.checklist_updates) {
+        await writer.write(
+          encoder.encode(`data: ${JSON.stringify({ type: 'checklist_update', item: u.item, complete: u.complete })}\n\n`),
+        );
+      }
+    }
+    if (block.document_patches?.length) {
+      for (const p of block.document_patches) {
+        await writer.write(
+          encoder.encode(`data: ${JSON.stringify({ type: 'document_patch', ...p, isIncremental: false })}\n\n`),
+        );
+      }
+    }
+    if (block.question) {
+      const q = block.question;
+      await writer.write(
+        encoder.encode(`data: ${JSON.stringify({
+          type: 'question_card',
+          questionId: q.questionId,
+          question: q.question,
+          step: q.step,
+          totalSteps: q.totalSteps,
+          extensionStepsRemaining: q.extensionStepsRemaining ?? 0,
+          section: q.section,
+          options: q.options ?? undefined,
+          allowFreeText: q.allowFreeText ?? false,
+        })}\n\n`),
+      );
+    }
+  }
+
+  (async () => {
+    const reader = llmStream.getReader();
+    try {
+      if (llmProvider === 'anthropic') {
+        let anthropicEmittedStructured = false;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const jsonStr = line.slice(6).trim();
+            if (jsonStr === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(jsonStr);
+              if (parsed.type === 'content_block_delta' && parsed.delta) {
+                if (parsed.delta.type === 'text_delta' && parsed.delta.text) {
+                  fullText += parsed.delta.text;
+                  await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'text_chunk', token: parsed.delta.text })}\n\n`));
+                }
+                if (parsed.delta.type === 'input_json_delta' && parsed.delta.partial_json != null) {
+                  toolInputBuffer += parsed.delta.partial_json;
+                }
+              }
+              if (parsed.type === 'message_delta' && parsed.delta?.stop_reason === 'tool_use' && !anthropicEmittedStructured) {
+                anthropicEmittedStructured = true;
+                try {
+                  const structured = JSON.parse(toolInputBuffer) as AIStructuredBlock;
+                  await emitStructured(structured);
+                } catch {
+                  await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'quarantine', reason: 'Anthropic structured block parse failed' })}\n\n`));
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (!anthropicEmittedStructured && toolInputBuffer.trim()) {
+          try {
+            const structured = JSON.parse(toolInputBuffer) as AIStructuredBlock;
+            await emitStructured(structured);
+          } catch {
+            // ignore
+          }
+        }
+      } else if (llmProvider === 'openai' || llmProvider === 'openrouter') {
+        let openAiEmittedStructured = false;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const jsonStr = line.slice(6).trim();
+            if (jsonStr === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(jsonStr);
+              const delta = parsed.choices?.[0]?.delta;
+              if (delta?.content) {
+                fullText += delta.content;
+                await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'text_chunk', token: delta.content })}\n\n`));
+              }
+              const tc = parsed.choices?.[0]?.delta?.tool_calls;
+              if (tc?.[0]?.function?.arguments) {
+                toolInputBuffer += tc[0].function.arguments;
+              }
+              if (parsed.choices?.[0]?.finish_reason === 'tool_calls' && !openAiEmittedStructured) {
+                openAiEmittedStructured = true;
+                try {
+                  const structured = JSON.parse(toolInputBuffer) as AIStructuredBlock;
+                  await emitStructured(structured);
+                } catch {
+                  await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'quarantine', reason: 'OpenAI/OpenRouter structured block parse failed' })}\n\n`));
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (!openAiEmittedStructured && toolInputBuffer.trim()) {
+          try {
+            const structured = JSON.parse(toolInputBuffer) as AIStructuredBlock;
+            await emitStructured(structured);
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const parsed = JSON.parse(line);
+              const token = parsed.message?.content ?? null;
+              if (token) {
+                fullText += token;
+                await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'text_chunk', token })}\n\n`));
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            const parsed = JSON.parse(buffer);
+            const token = parsed.message?.content ?? null;
+            if (token) {
+              fullText += token;
+              await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'text_chunk', token })}\n\n`));
+            }
+          } catch {
+            // ignore
+          }
+        }
+        const delim = '---STRUCTURED---';
+        const idx = fullText.indexOf(delim);
+        if (idx === -1) {
+          await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'quarantine', reason: 'Ollama structured block missing' })}\n\n`));
+        } else {
+          const jsonStr = fullText.slice(idx + delim.length).trim();
+          try {
+            const structured = JSON.parse(jsonStr) as AIStructuredBlock;
+            await emitStructured(structured);
+          } catch {
+            await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'quarantine', reason: 'Ollama structured block parse failed' })}\n\n`));
+          }
+        }
+      }
+
+      const assistantText = llmProvider === 'ollama'
+        ? fullText.split('---STRUCTURED---')[0].trim()
+        : fullText.trim();
+      await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'complete', message: assistantText })}\n\n`));
+    } catch (err) {
+      await writer.write(encoder.encode(`data: ${JSON.stringify({ type: 'error', message: String(err) })}\n\n`));
+    } finally {
+      await writer.close();
+    }
+
+    const assistantTextForDb = llmProvider === 'ollama'
+      ? fullText.split('---STRUCTURED---')[0].trim()
+      : fullText.trim();
+    const now = new Date().toISOString();
+    const newMessages = [
+      ...history.map(m => ({ ...m, timestamp: now })),
+      { role: 'user', content: user_message, timestamp: now },
+      { role: 'assistant', content: assistantTextForDb, timestamp: now },
+    ];
+
+    if (session_id) {
+      await supabase
+        .from('chat_sessions')
+        .update({ messages_json: newMessages, updated_at: now })
+        .eq('id', session_id);
+    } else {
+      await supabase
+        .from('chat_sessions')
+        .insert({
+          document_id,
+          document_type: 'prd',
+          messages_json: newMessages,
+          updated_at: now,
+        });
+    }
+  })();
+
+  return new Response(readable, {
+    headers: {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      'Access-Control-Allow-Origin': '*',
+    },
+  });
+});
