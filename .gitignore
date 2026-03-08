@@ -20,6 +20,7 @@ next-env.d.ts
 
 # Supabase
 supabase/.temp/
+packages/pm-webapp/supabase/
 
 # OS
 .DS_Store

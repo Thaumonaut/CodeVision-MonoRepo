@@ -122,7 +122,7 @@ export async function POST(
       }),
     });
 
-    const invokeData = (await invokeRes.json().catch(() => ({}))) as { status?: string; error?: string };
+    const invokeData = (await invokeRes.json().catch(() => ({}))) as { status?: string; error?: string; events?: unknown[] };
     if (!invokeRes.ok || invokeData.status === 'failed') {
       const errorMessage = invokeData.error ?? `Edge function returned ${invokeRes.status}`;
       await supabase
@@ -133,6 +133,13 @@ export async function POST(
         { error: errorMessage, job_id: newJob.id, status: 'failed' },
         { status: 502 },
       );
+    }
+    if (invokeData.status === 'succeeded' && Array.isArray(invokeData.events)) {
+      return NextResponse.json({
+        job_id: newJob.id,
+        status: 'succeeded',
+        events: invokeData.events,
+      });
     }
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : 'Invocation failed';

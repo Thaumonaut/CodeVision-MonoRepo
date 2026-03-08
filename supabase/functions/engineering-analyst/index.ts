@@ -387,14 +387,53 @@ Please generate the ${stage === 'erd' ? 'ERD in DSV format' : 'Spec in Markdown 
     }
   }
 
+  // Build v2 SSE-compatible events for downstream consumers (canonical v2 structured output protocol)
+  const v2Events: Array<Record<string, unknown>> = [];
+  const patchId = `eng-${job_id}-0`;
+  if (stage === 'erd' && resultJson.erd_content) {
+    v2Events.push({
+      type: 'document_patch',
+      patch_id: patchId,
+      base_revision: 0,
+      seq: 0,
+      section: 'erd',
+      field: 'content_dsv',
+      value: resultJson.erd_content as string,
+      isIncremental: false,
+    });
+  }
+  if (stage === 'spec' && resultJson.spec_content) {
+    v2Events.push({
+      type: 'document_patch',
+      patch_id: patchId,
+      base_revision: 0,
+      seq: 0,
+      section: 'spec',
+      field: 'content_dsv',
+      value: resultJson.spec_content as string,
+      isIncremental: false,
+    });
+  }
+  const checklistUpdates = (resultJson.checklist_updates as Array<{ item: string; complete: boolean }>) ?? [];
+  for (const u of checklistUpdates) {
+    v2Events.push({ type: 'checklist_update', item: u.item, complete: u.complete });
+  }
+  v2Events.push({ type: 'readiness_signal', ready: true });
+  v2Events.push({
+    type: 'complete',
+    message: stage === 'erd' ? 'ERD generated.' : 'Spec generated.',
+    ...(resultJson.erd_content && { erd_content: resultJson.erd_content }),
+    ...(resultJson.spec_content && { spec_content: resultJson.spec_content }),
+  });
+
   // Update job to succeeded
   await supabase
     .from('ai_generation_jobs')
     .update({ status: 'succeeded', result_json: resultJson, updated_at: new Date().toISOString() })
     .eq('id', job_id);
 
-  return new Response(JSON.stringify({ job_id, status: 'succeeded' }), {
-    status: 200,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-  });
+  return new Response(
+    JSON.stringify({ job_id, status: 'succeeded', events: v2Events }),
+    { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
+  );
 });
