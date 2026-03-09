@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { useState, useTransition } from "react";
 import type { DocumentRow } from "@/lib/types";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { PrdCreateButton } from "./PrdCreateButton";
@@ -41,6 +42,10 @@ export function DocumentList({
   onCreateDocument,
   chronicles,
 }: DocumentListProps) {
+  const [items, setItems] = useState(documents);
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
   const label = type === "chronicle" ? "Chronicles" : "PRDs";
   const segment = type === "chronicle" ? "chronicles" : "prds";
   const emptyMessage =
@@ -48,6 +53,34 @@ export function DocumentList({
       ? "No Chronicles yet. Create your first Chronicle."
       : "No PRDs yet. Create your first PRD.";
   const newLabel = type === "chronicle" ? "New Chronicle" : "New PRD";
+
+  function handleArchive(documentId: string) {
+    setError(null);
+    setArchivingId(documentId);
+    startTransition(async () => {
+      try {
+        const res = await fetch(`/api/documents/${documentId}/archive`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ documentType: type }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setError(
+            (data as { error?: string }).error ??
+              `Failed to archive ${type === "chronicle" ? "Chronicle" : "PRD"}`,
+          );
+          return;
+        }
+        setItems(prev => prev.filter(d => d.id !== documentId));
+        setArchivingId(null);
+      } catch {
+        setError(
+          `Failed to archive ${type === "chronicle" ? "Chronicle" : "PRD"}`,
+        );
+      }
+    });
+  }
 
   return (
     <div className="px-8 py-6">
@@ -89,7 +122,7 @@ export function DocumentList({
       </div>
 
       {/* Document rows */}
-      {documents.length === 0 ? (
+      {items.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 text-center">
           <p className="text-white/40 text-sm">{emptyMessage}</p>
         </div>
@@ -103,25 +136,42 @@ export function DocumentList({
             <span>Author</span>
           </div>
           {/* Rows */}
-          {documents.map((doc) => (
-            <Link
+          {items.map((doc) => (
+            <div
               key={doc.id}
-              href={`/projects/${projectId}/${segment}/${doc.id}`}
               className="grid grid-cols-[1fr_auto_auto_auto] gap-4 items-center px-4 py-3 rounded-xl bg-[#252525] border border-white/5 hover:border-white/15 transition-colors"
             >
-              <span className="text-white text-sm font-medium truncate">
+              <Link
+                href={`/projects/${projectId}/${segment}/${doc.id}`}
+                className="text-white text-sm font-medium truncate"
+              >
                 {doc.title || "Untitled"}
-              </span>
+              </Link>
               <StatusBadge status={doc.status} />
               <span className="text-white/40 text-xs whitespace-nowrap">
                 {formatRelativeTime(doc.updated_at)}
               </span>
-              <span className="text-white/30 text-xs font-mono">
-                {doc.author_id ? doc.author_id.slice(0, 8) : "—"}
-              </span>
-            </Link>
+              <div className="flex items-center justify-end gap-2">
+                <span className="text-white/30 text-xs font-mono">
+                  {doc.author_id ? doc.author_id.slice(0, 8) : "—"}
+                </span>
+                <button
+                  type="button"
+                  disabled={isPending && archivingId === doc.id}
+                  onClick={() => handleArchive(doc.id)}
+                  className="text-[11px] px-2 py-1 rounded bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-500/20 disabled:opacity-40"
+                >
+                  Archive
+                </button>
+              </div>
+            </div>
           ))}
         </div>
+      )}
+      {error && (
+        <p className="mt-4 text-xs text-red-400">
+          {error}
+        </p>
       )}
     </div>
   );

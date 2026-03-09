@@ -30,6 +30,7 @@ export class AnthropicAdapter implements LLMProvider {
         system: request.systemPrompt,
         messages,
       }),
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
     });
 
     if (response.status === 401) {

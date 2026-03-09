@@ -116,6 +116,18 @@ export async function POST(
   const { documentType, approvalAttemptId } = body;
 
   const serviceSupabase = createServiceRoleClient();
+  const table = documentType === 'chronicle' ? 'chronicles' : 'prds';
+
+  // Fetch document early for preSyncStatus and optional job upsert
+  const { data: document } = await serviceSupabase
+    .from(table)
+    .select('id, title, content_json, revision, gdoc_id, gdoc_url, version, status, org_id')
+    .eq('id', documentId)
+    .maybeSingle();
+
+  if (!document) {
+    return NextResponse.json({ error: 'Document not found' }, { status: 404 });
+  }
 
   // Idempotency: check for already-succeeded export job
   const { data: succeededJob } = await serviceSupabase
@@ -125,43 +137,61 @@ export async function POST(
     .eq('status', 'succeeded')
     .maybeSingle();
 
+  // Idempotent hit: return document status (not job status) so editor state stays correct.
   if (succeededJob) {
-    const table = documentType === 'chronicle' ? 'chronicles' : 'prds';
-    const { data: doc } = await serviceSupabase
-      .from(table)
-      .select('gdoc_id, gdoc_url')
-      .eq('id', documentId)
-      .maybeSingle();
-
+    const documentStatus = (document.status as string) ?? 'draft';
     return NextResponse.json({
-      status: 'succeeded',
-      gdoc_id: doc?.gdoc_id,
-      gdoc_url: doc?.gdoc_url,
+      status: documentStatus,
+      gdoc_id: document.gdoc_id,
+      gdoc_url: document.gdoc_url,
     });
   }
 
-  // Fetch export job
-  const { data: exportJob } = await serviceSupabase
+  // Reject concurrent export attempts: if the document is already syncing,
+  // a prior export is in-flight. Capturing 'syncing' as preSyncStatus would
+  // cause both success and failure paths to persist 'syncing' as the terminal state.
+  if (document.status === 'syncing') {
+    return NextResponse.json(
+      { error: 'Export already in progress for this document' },
+      { status: 409 },
+    );
+  }
+
+  const preSyncStatus = (document.status as string) ?? 'draft';
+
+  // Set document to syncing for the duration of the export
+  await serviceSupabase
+    .from(table)
+    .update({ status: 'syncing' })
+    .eq('id', documentId);
+
+  // Fetch export job; for authenticated user path, upsert if missing
+  let { data: exportJob } = await serviceSupabase
     .from('document_export_jobs')
     .select('id, retry_count, status')
     .eq('approval_attempt_id', approvalAttemptId)
     .maybeSingle();
 
-  if (!exportJob) {
-    return NextResponse.json({ error: 'Export job not found' }, { status: 404 });
+  if (!exportJob && !isInternalCall) {
+    await serviceSupabase.from('document_export_jobs').insert({
+      document_id: documentId,
+      document_type: documentType,
+      org_id: document.org_id,
+      approval_attempt_id: approvalAttemptId,
+      status: 'pending',
+      retry_count: 0,
+    });
+    const { data: newJob } = await serviceSupabase
+      .from('document_export_jobs')
+      .select('id, retry_count, status')
+      .eq('approval_attempt_id', approvalAttemptId)
+      .maybeSingle();
+    exportJob = newJob ?? undefined;
   }
 
-  const table = documentType === 'chronicle' ? 'chronicles' : 'prds';
-
-  // Fetch document
-  const { data: document } = await serviceSupabase
-    .from(table)
-    .select('id, title, content_json, revision, gdoc_id, gdoc_url, version')
-    .eq('id', documentId)
-    .maybeSingle();
-
-  if (!document) {
-    return NextResponse.json({ error: 'Document not found' }, { status: 404 });
+  if (!exportJob) {
+    await serviceSupabase.from(table).update({ status: preSyncStatus }).eq('id', documentId);
+    return NextResponse.json({ error: 'Export job not found' }, { status: 404 });
   }
 
   // Mark export job as in_progress
@@ -283,14 +313,28 @@ export async function POST(
 
     await serviceSupabase
       .from(table)
-      .update({ status: 'approved' })
+      .update({ status: preSyncStatus })
       .eq('id', documentId);
 
-    return NextResponse.json({ status: 'approved', gdoc_id: gdocId, gdoc_url: gdocUrl });
+    return NextResponse.json({
+      status: preSyncStatus,
+      gdoc_id: gdocId,
+      gdoc_url: gdocUrl,
+    });
   }
 
+  await serviceSupabase
+    .from(table)
+    .update({ status: preSyncStatus })
+    .eq('id', documentId);
+
   return NextResponse.json(
-    { status: 'failed', error: lastError, retry_count: currentRetryCount },
+    {
+      status: preSyncStatus,
+      exportJobStatus: 'failed',
+      error: lastError,
+      retry_count: currentRetryCount,
+    },
     { status: 500 },
   );
 }

@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { createServerClient, createServiceRoleClient } from '@/lib/supabase/server';
 import { getUserOrgs, getUser } from '@/lib/auth';
 import { SplitPaneEditor } from '@/components/editor/SplitPaneEditor';
+import Link from 'next/link';
 import type { ReviewRequest, ExportJob } from '@/lib/types';
 
 interface ChronicleEditorPageProps {
@@ -21,10 +22,15 @@ export default async function ChronicleEditorPage({ params }: ChronicleEditorPag
     .select('id, title, status, content_json, revision, org_id, author_id, project_id')
     .eq('id', chronicleId)
     .eq('project_id', projectId)
+    .is('archived_at', null)
     .maybeSingle();
 
   if (error || !chronicle) {
     redirect('/');
+  }
+
+  if (chronicle.status === 'wizard') {
+    redirect(`/projects/${projectId}`);
   }
 
   const orgs = await getUserOrgs();
@@ -95,41 +101,59 @@ export default async function ChronicleEditorPage({ params }: ChronicleEditorPag
   const activeHandoffExists = (activeHandoffCount ?? 0) > 0;
 
   return (
-    <SplitPaneEditor
-      documentId={chronicleId}
-      documentType="chronicle"
-      projectId={projectId}
-      initialContent={(chronicle.content_json as Record<string, string>) ?? {}}
-      initialRevision={chronicle.revision ?? 0}
-      initialConflicts={conflicts ?? []}
-      initialTitle={chronicle.title}
-      initialStatus={chronicle.status}
-      orgId={chronicle.org_id}
-      currentUserId={currentUserId}
-      userRole={userRole}
-      canSelfApprove={canSelfApprove}
-      activeHandoffExists={activeHandoffExists}
-      reviewRequest={
-        reviewRequest
-          ? {
-              id: reviewRequest.id,
-              reviewer_id: reviewRequest.reviewer_id,
-              status: reviewRequest.status as ReviewRequest['status'],
-              comments: reviewRequest.comments ?? null,
-            }
-          : null
-      }
-      exportJob={
-        exportJob
-          ? {
-              approval_attempt_id: exportJob.approval_attempt_id,
-              status: exportJob.status as ExportJob['status'],
-              last_error: exportJob.last_error ?? null,
-              retry_count: exportJob.retry_count ?? 0,
-            }
-          : null
-      }
-      reviewerComments={reviewerComments}
-    />
+    <div className="flex flex-col h-screen">
+      <div className="flex items-center justify-between px-6 py-3 border-b border-white/10 bg-[#121212]">
+        <div className="flex items-center gap-3">
+          <Link
+            href={`/projects/${projectId}`}
+            className="text-xs text-white/50 hover:text-white/80"
+          >
+            ← Back to Project
+          </Link>
+          <span className="text-xs text-white/40">Chronicle</span>
+          <span className="text-sm text-white/80 font-medium truncate max-w-xs">
+            {chronicle.title}
+          </span>
+        </div>
+      </div>
+      <div className="flex-1 min-h-0">
+        <SplitPaneEditor
+          documentId={chronicleId}
+          documentType="chronicle"
+          projectId={projectId}
+          initialContent={(chronicle.content_json as Record<string, string>) ?? {}}
+          initialRevision={chronicle.revision ?? 0}
+          initialConflicts={conflicts ?? []}
+          initialTitle={chronicle.title}
+          initialStatus={chronicle.status}
+          orgId={chronicle.org_id}
+          currentUserId={currentUserId}
+          userRole={userRole}
+          canSelfApprove={canSelfApprove}
+          activeHandoffExists={activeHandoffExists}
+          reviewRequest={
+            reviewRequest
+              ? {
+                  id: reviewRequest.id,
+                  reviewer_id: reviewRequest.reviewer_id,
+                  status: reviewRequest.status as ReviewRequest['status'],
+                  comments: reviewRequest.comments ?? null,
+                }
+              : null
+          }
+          exportJob={
+            exportJob
+              ? {
+                  approval_attempt_id: exportJob.approval_attempt_id,
+                  status: exportJob.status as ExportJob['status'],
+                  last_error: exportJob.last_error ?? null,
+                  retry_count: exportJob.retry_count ?? 0,
+                }
+              : null
+          }
+          reviewerComments={reviewerComments}
+        />
+      </div>
+    </div>
   );
 }

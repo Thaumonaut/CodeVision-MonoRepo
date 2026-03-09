@@ -22,6 +22,21 @@ const STATUS_MAP: Record<string, StatusConfig> = {
     borderColor: "border-yellow-600",
     bgColor: "bg-yellow-900/30",
   },
+  returned: {
+    label: "Returned",
+    dotColor: "text-amber-400",
+    textColor: "text-amber-400",
+    borderColor: "border-amber-600",
+    bgColor: "bg-amber-900/30",
+  },
+  syncing: {
+    label: "Syncing",
+    dotColor: "text-blue-400",
+    textColor: "text-blue-400",
+    borderColor: "border-blue-600",
+    bgColor: "bg-blue-900/30",
+    spinner: true,
+  },
   approving_pending_export: {
     label: "Approving / Syncing",
     dotColor: "text-blue-400",

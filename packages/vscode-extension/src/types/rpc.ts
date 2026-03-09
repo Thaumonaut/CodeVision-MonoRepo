@@ -3,6 +3,8 @@
 // Every message carries a requestId and timestamp per the architecture spec.
 // ---------------------------------------------------------------------------
 
+import type { EditBlock, EditBlockWithTier, ConsentTier, ConsentDecision, PolicyProfile } from "./engine.js";
+
 // ---------------------------------------------------------------------------
 // Shared payload types
 // ---------------------------------------------------------------------------
@@ -53,12 +55,17 @@ export interface DashboardState {
   taskListSummary: TaskSummary[];
   branchStatus?: { isReconciling: boolean; isDiverged: boolean };
   activeHandoffStatus?: "queued" | "activating" | "active" | "reconciling" | "archived" | "failed";
+  featureList?: FeatureListRow[];
+  activeFeatureSessionId?: string | null;
 }
 
 export interface TaskSummary {
   id: string;
   title: string;
   status: "pending" | "in_progress" | "completed" | "blocked";
+  specId?: string;
+  assignee_type?: "ai" | "human";
+  consent_tier?: "green" | "yellow" | "red";
 }
 
 export interface HandoffPackageSummary {
@@ -78,6 +85,33 @@ export interface BaselineFeature {
   directory: string;
   language: string;
   entryPoints: string[];
+}
+
+export interface FeatureListRow {
+  featureSessionId: string;
+  /** Handoff ID for this feature session; used to key reconciliation state per feature. */
+  handoffId?: string | null;
+  featureName: string;
+  currentStage: string;
+  tasksDone: number;
+  tasksTotal: number;
+  branchName: string;
+  hasReconciliationPending: boolean;
+  hasDivergence: boolean;
+}
+
+export interface AISummaryItem {
+  impact: "high" | "medium" | "low";
+  description: string;
+}
+
+export interface ReconciliationDiffPayload {
+  reconciliationEventId: string;
+  oldVersion: string;
+  newVersion: string;
+  oldMarkdown: string;
+  newMarkdown: string;
+  aiSummary: AISummaryItem[] | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -120,6 +154,13 @@ export interface ReconciliationRequiredMessage extends HostMessageBase {
   handoffId: string;
   affectedTaskIds: string[];
   reason: string;
+  reconciliationEventId?: string;
+}
+
+export interface ReconciliationDiffUpdateMessage extends HostMessageBase {
+  type: "RECONCILIATION_DIFF_UPDATE";
+  payload: ReconciliationDiffPayload;
+  error?: string;
 }
 
 export interface AuthRevokedMessage extends HostMessageBase {
@@ -244,7 +285,7 @@ export interface SoftClaim {
 export interface WebActivityFeature {
   chronicleId: string;
   chronicleTitle: string;
-  status: "Drafting" | "Awaiting Review" | "Approving/Syncing" | "Approved" | "Handoff Queued" | "Activated";
+  status: "Drafting" | "Awaiting Review" | "Returned" | "Syncing to Google Docs" | "Approved" | "Handoff Queued" | "Activated";
   softClaims: SoftClaim[];
 }
 
@@ -343,10 +384,58 @@ export interface ScaffoldCompleteMessage extends HostMessageBase {
   featureId?: string;
 }
 
+export interface FeatureListUpdateMessage extends HostMessageBase {
+  type: "FEATURE_LIST_UPDATE";
+  rows: FeatureListRow[];
+}
+
+export interface TaskRunningMessage extends HostMessageBase {
+  type: "TASK_RUNNING";
+  taskId: string;
+}
+
+export interface TaskResultMessage extends HostMessageBase {
+  type: "TASK_RESULT";
+  taskId: string;
+  summary: string;
+  editBlocks: EditBlockWithTier[];
+  tierResolution: ConsentTier;
+  policyProfile: PolicyProfile;
+}
+
+export interface TaskCommittedMessage extends HostMessageBase {
+  type: "TASK_COMMITTED";
+  taskId: string;
+  commitSha: string;
+}
+
+export interface TaskErrorMessage extends HostMessageBase {
+  type: "TASK_ERROR";
+  taskId: string;
+  error: string;
+}
+
+export interface TaskDeletedMessage extends HostMessageBase {
+  type: "TASK_DELETED";
+  taskId: string;
+}
+
+export interface TaskDeleteErrorMessage extends HostMessageBase {
+  type: "TASK_DELETE_ERROR";
+  taskId: string;
+  error: string;
+}
+
+export interface TasksGeneratedMessage extends HostMessageBase {
+  type: "TASKS_GENERATED";
+  tasks: TaskSummary[];
+}
+
 export type HostToWebviewMessage =
   | StateUpdateMessage
   | HandoffQueueUpdateMessage
   | ReconciliationRequiredMessage
+  | ReconciliationDiffUpdateMessage
   | AuthRevokedMessage
   | HandoffActivatedMessage
   | HandoffActivationFailedMessage
@@ -376,7 +465,15 @@ export type HostToWebviewMessage =
   | ShowWelcomeStateMessage
   | ScanProgressMessage
   | ScanCompleteMessage
-  | ScaffoldCompleteMessage;
+  | ScaffoldCompleteMessage
+  | FeatureListUpdateMessage
+  | TaskRunningMessage
+  | TaskResultMessage
+  | TaskCommittedMessage
+  | TaskErrorMessage
+  | TaskDeletedMessage
+  | TaskDeleteErrorMessage
+  | TasksGeneratedMessage;
 
 // ---------------------------------------------------------------------------
 // Webview → Host messages
@@ -555,6 +652,50 @@ export interface CommitApprovedTaskMessage extends WebviewMessageBase {
   baseMessage: string;
 }
 
+export interface SelectActiveFeatureMessage extends WebviewMessageBase {
+  type: "SELECT_ACTIVE_FEATURE";
+  featureSessionId: string;
+}
+
+export interface GetReconciliationDiffMessage extends WebviewMessageBase {
+  type: "GET_RECONCILIATION_DIFF";
+  reconciliationEventId: string;
+}
+
+export interface RunTaskMessage extends WebviewMessageBase {
+  type: "RUN_TASK";
+  taskId: string;
+  sessionId: string;
+}
+
+export interface ApproveTaskMessage extends WebviewMessageBase {
+  type: "APPROVE_TASK";
+  taskId: string;
+  editBlocks: EditBlockWithTier[];
+  sessionId: string;
+  /** Concrete spec ID for the approved task (required for commit trace). */
+  specId: string;
+}
+
+export interface RequestTaskChangesMessage extends WebviewMessageBase {
+  type: "REQUEST_TASK_CHANGES";
+  taskId: string;
+  feedback: string;
+  sessionId: string;
+}
+
+export interface DeleteTaskMessage extends WebviewMessageBase {
+  type: "DELETE_TASK";
+  taskId: string;
+}
+
+export interface GenerateTasksMessage extends WebviewMessageBase {
+  type: "GENERATE_TASKS";
+  featureSessionId: string;
+  handoffId: string;
+  specIds: string[];
+}
+
 export type WebviewToHostMessage =
   | ActivateHandoffMessage
   | ConfirmReconciliationMessage
@@ -586,7 +727,17 @@ export type WebviewToHostMessage =
   | InitGreenfieldMessage
   | StartRepoScanMessage
   | ConvertToManagedMessage
-  | CommitApprovedTaskMessage;
+  | CommitApprovedTaskMessage
+  | SelectActiveFeatureMessage
+  | GetReconciliationDiffMessage
+  | RunTaskMessage
+  | ApproveTaskMessage
+  | RequestTaskChangesMessage
+  | DeleteTaskMessage
+  | GenerateTasksMessage;
+
+// Re-export engine types used by task RPC payloads
+export type { EditBlock, EditBlockWithTier, ConsentTier, ConsentDecision, PolicyProfile };
 
 // ---------------------------------------------------------------------------
 // Type guards
@@ -626,6 +777,13 @@ export function isWebviewToHostMessage(msg: unknown): msg is WebviewToHostMessag
     t === "INIT_GREENFIELD" ||
     t === "START_REPO_SCAN" ||
     t === "CONVERT_TO_MANAGED" ||
-    t === "COMMIT_APPROVED_TASK"
+    t === "COMMIT_APPROVED_TASK" ||
+    t === "SELECT_ACTIVE_FEATURE" ||
+    t === "GET_RECONCILIATION_DIFF" ||
+    t === "RUN_TASK" ||
+    t === "APPROVE_TASK" ||
+    t === "REQUEST_TASK_CHANGES" ||
+    t === "DELETE_TASK" ||
+    t === "GENERATE_TASKS"
   );
 }

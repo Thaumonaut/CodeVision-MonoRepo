@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getUser } from '@/lib/auth';
 import { createServerClient } from '@/lib/supabase/server';
+import { loadFeatureArtifacts } from '@/lib/features/loadFeatureArtifacts';
 import type { SoftClaim } from '@/lib/types';
 
 interface ArtifactTreeResponse {
@@ -22,132 +23,45 @@ export async function GET(
   }
 
   const { projectId, chronicleId } = params;
-  const supabase = createServerClient();
 
-  // Fetch the chronicle with strict project scoping (id + project_id)
-  const { data: chronicle, error: chronicleError } = await supabase
-    .from('chronicles')
-    .select('id, title, status, org_id, project_id')
-    .eq('id', chronicleId)
-    .eq('project_id', projectId)
-    .maybeSingle();
-
-  if (chronicleError || !chronicle) {
+  const artifacts = await loadFeatureArtifacts(projectId, chronicleId);
+  if (!artifacts) {
     return NextResponse.json({ error: 'Chronicle not found' }, { status: 404 });
   }
 
   // Verify org membership
+  const supabase = createServerClient();
   const { data: membership } = await supabase
     .from('team_members')
     .select('id')
     .eq('user_id', user.id)
-    .eq('org_id', chronicle.org_id)
+    .eq('org_id', artifacts.chronicle.org_id)
     .maybeSingle();
 
   if (!membership) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
-  // Fetch the latest approved PRD linked to this chronicle
-  const { data: prds } = await supabase
-    .from('prds')
-    .select('id, title, status, version')
-    .eq('chronicle_id', chronicleId)
-    .order('created_at', { ascending: false })
-    .limit(1);
-
-  const prd = prds?.[0] ?? null;
-
-  // Fetch ERD linked to this chronicle (via chronicle_id or via handoff_packages)
-  const { data: directErds } = await supabase
-    .from('erds')
-    .select('id, title, status')
-    .eq('chronicle_id', chronicleId)
-    .order('created_at', { ascending: false })
-    .limit(1);
-
-  let erd = directErds?.[0] ?? null;
-
-  if (!erd) {
-    // Fallback: look up via handoff_packages
-    const { data: handoffPackages } = await supabase
-      .from('handoff_packages')
-      .select('id')
-      .eq('chronicle_id', chronicleId)
-      .limit(1);
-
-    const handoffId = handoffPackages?.[0]?.id;
-    if (handoffId) {
-      const { data: handoffErds } = await supabase
-        .from('erds')
-        .select('id, title, status')
-        .eq('handoff_id', handoffId)
-        .order('created_at', { ascending: false })
-        .limit(1);
-      erd = handoffErds?.[0] ?? null;
-    }
-  }
-
-  // Fetch specs linked to this chronicle's ERD
-  let specs: Array<{ id: string; title: string; status: string }> = [];
-  if (erd) {
-    const { data: specsData } = await supabase
-      .from('specs')
-      .select('id, title, status')
-      .eq('erd_id', erd.id);
-    specs = specsData ?? [];
-  }
-
-  // Fetch task counts for specs
-  let tasksTotal = 0;
-  let tasksDone = 0;
-  if (specs.length > 0) {
-    const specIds = specs.map(s => s.id);
-    const { data: tasks } = await supabase
-      .from('tasks')
-      .select('id, status')
-      .in('spec_id', specIds);
-
-    tasksTotal = tasks?.length ?? 0;
-    tasksDone = tasks?.filter(t => t.status === 'completed').length ?? 0;
-  }
-
-  // Fetch feature claims for this chronicle
-  const { data: claimsData } = await supabase
-    .from('feature_claims')
-    .select('id, feature_id, engineer_id, engineer_name, status, created_at')
-    .eq('feature_id', chronicleId)
-    .eq('status', 'active');
-
-  const softClaims: SoftClaim[] = (claimsData ?? []).map(c => ({
-    id: c.id,
-    feature_id: c.feature_id,
-    engineer_id: c.engineer_id,
-    engineer_name: c.engineer_name,
-    status: c.status as 'active' | 'cleared',
-    created_at: c.created_at,
-  }));
-
   const response: ArtifactTreeResponse = {
     chronicle: {
-      id: chronicle.id,
-      title: chronicle.title,
-      status: chronicle.status,
+      id: artifacts.chronicle.id,
+      title: artifacts.chronicle.title,
+      status: artifacts.chronicle.status,
     },
-    prd: prd
+    prd: artifacts.prd
       ? {
-          id: prd.id,
-          title: prd.title,
-          status: prd.status,
-          version: prd.version ?? null,
+          id: artifacts.prd.id,
+          title: artifacts.prd.title,
+          status: artifacts.prd.status,
+          version: artifacts.prd.version ?? null,
         }
       : null,
-    erd: erd
-      ? { id: erd.id, title: erd.title, status: erd.status }
+    erd: artifacts.erd
+      ? { id: artifacts.erd.id, title: artifacts.erd.title, status: artifacts.erd.status }
       : null,
-    specs,
-    tasks: { total: tasksTotal, done: tasksDone },
-    softClaims,
+    specs: artifacts.specs.map(s => ({ id: s.id, title: s.title, status: s.status })),
+    tasks: artifacts.tasks,
+    softClaims: artifacts.softClaims,
   };
 
   return NextResponse.json(response);

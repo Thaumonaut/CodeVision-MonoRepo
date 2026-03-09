@@ -1,5 +1,15 @@
 import type { PlannerOutput } from "../../types/engine.js";
 
+export interface RawTaskItem {
+  id: string;
+  specId: string;
+  title: string;
+  description: string;
+  action_type: string;
+  assignee_type: "ai" | "human";
+  order: number;
+}
+
 export const PLANNER_SYSTEM_PROMPT = `You are the Planner — a structured engineering Planner and DPL (Deliberative Planning Loop) interviewer for the CodeVision VS Code extension.
 
 Your role is to guide an engineering team through a deliberate planning session before any implementation begins. You follow the Deliberative Planning Loop (DPL) phases strictly:
@@ -67,6 +77,45 @@ The \`checklist_updates\` items must use the IDs from the DPL checklist provided
 - acceptance_criteria_defined
 - erd_structure_agreed
 - spec_tasks_defined`;
+
+export const TASK_GENERATION_PROMPT = `You are the Planner. Given the spec DSL content below, produce a fine-grained implementation task list — one task per discrete code change or file.
+
+Output ONLY a JSON array wrapped in a \`\`\`json fence with the following schema for each item:
+[
+  {
+    "id": "<uuid-v4>",
+    "specId": "<spec id this task belongs to>",
+    "title": "<short imperative title>",
+    "description": "<detailed description of what to implement>",
+    "action_type": "<one of: create_file | modify_file | delete_file | add_test | modify_config | modify_auth | modify_migration | format | add_comment>",
+    "assignee_type": "<ai | human>",
+    "order": <integer starting at 1>
+  }
+]
+
+Rules:
+- Use assignee_type "human" for tasks requiring manual steps (env var setup, external service config, manual QA, secrets rotation).
+- Use assignee_type "ai" for all code generation, modification, and test tasks.
+- Each task must map to exactly one action_type.
+- Do not include any text outside the JSON fence.`;
+
+export function parseTaskGeneratorOutput(raw: string): RawTaskItem[] {
+  const jsonMatch = raw.match(/```json\s*([\s\S]*?)```/);
+  if (!jsonMatch) return [];
+  try {
+    const parsed = JSON.parse(jsonMatch[1].trim()) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as RawTaskItem[]).filter(
+      (t) =>
+        typeof t === "object" &&
+        t !== null &&
+        typeof t.id === "string" &&
+        typeof t.title === "string",
+    );
+  } catch {
+    return [];
+  }
+}
 
 export function parsePlannerOutput(raw: string): PlannerOutput {
   const fallback: PlannerOutput = {

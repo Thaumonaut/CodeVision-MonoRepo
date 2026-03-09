@@ -4,7 +4,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-export-secret',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
 serve(async (req: Request) => {
@@ -14,8 +14,6 @@ serve(async (req: Request) => {
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-  const webappUrl = Deno.env.get('NEXT_PUBLIC_WEBAPP_URL') ?? '';
-  const exportSecret = Deno.env.get('EXPORT_SECRET') ?? '';
   const internalFunctionsSecret = Deno.env.get('INTERNAL_FUNCTIONS_SECRET') ?? '';
 
   // Reject calls that do not carry the internal server-to-server secret.
@@ -144,23 +142,30 @@ serve(async (req: Request) => {
     .eq('project_id', document.project_id)
     .maybeSingle();
 
-  // Check if the document is currently in 'review' status — reviewer approving
-  if (document.status === 'review') {
-    // Validate that this user is a reviewer for an open review request on this document
-    const { data: reviewRequest } = await supabase
-      .from('document_review_requests')
-      .select('id, reviewer_id, requester_id, author_id')
-      .eq('document_id', document_id)
-      .eq('status', 'pending')
-      .maybeSingle();
+  // Reviewer approval: resolve by pending review-request ownership, not by document.status.
+  // When a pending review request exists for this document and the requesting user is the reviewer,
+  // approve it and set the document to approved even if status is transiently 'syncing' (export route).
+  const { data: reviewRequest } = await supabase
+    .from('document_review_requests')
+    .select('id, reviewer_id, requester_id, author_id')
+    .eq('document_id', document_id)
+    .eq('status', 'pending')
+    .maybeSingle();
 
-    if (!reviewRequest || reviewRequest.reviewer_id !== requesting_user_id) {
-      return new Response(JSON.stringify({ error: 'Not authorized to approve this document' }), {
+  // If a pending review request exists for someone else, block the call entirely.
+  // This prevents non-reviewers from falling through into the peer-review branch
+  // and creating duplicate pending requests.
+  if (reviewRequest && reviewRequest.reviewer_id !== requesting_user_id) {
+    return new Response(
+      JSON.stringify({ error: 'A pending review request already exists for this document' }),
+      {
         status: 403,
         headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      });
-    }
+      },
+    );
+  }
 
+  if (reviewRequest && reviewRequest.reviewer_id === requesting_user_id) {
     // Mark review request as approved
     const { error: reviewUpdateError } = await supabase
       .from('document_review_requests')
@@ -174,17 +179,21 @@ serve(async (req: Request) => {
       });
     }
 
-    // Proceed to export path
-    return await triggerExport({
-      supabase,
-      document,
-      table,
-      document_type,
-      document_id,
-      approval_attempt_id,
-      webappUrl,
-      exportSecret,
-      corsHeaders: CORS_HEADERS,
+    // Direct approval — set document to approved (syncing is non-blocking for review decisions)
+    const { error: approveErr } = await supabase
+      .from(table)
+      .update({ status: 'approved' })
+      .eq('id', document_id);
+
+    if (approveErr) {
+      return new Response(JSON.stringify({ error: 'Failed to update document status' }), {
+        status: 500,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ status: 'approved' }), {
+      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
     });
   }
 
@@ -202,16 +211,20 @@ serve(async (req: Request) => {
   const canSelfApprove = selfApproveRoles.includes(userRole) && !peerReviewRequired;
 
   if (canSelfApprove) {
-    return await triggerExport({
-      supabase,
-      document,
-      table,
-      document_type,
-      document_id,
-      approval_attempt_id,
-      webappUrl,
-      exportSecret,
-      corsHeaders: CORS_HEADERS,
+    const { error: approveErr } = await supabase
+      .from(table)
+      .update({ status: 'approved' })
+      .eq('id', document_id);
+
+    if (approveErr) {
+      return new Response(JSON.stringify({ error: 'Failed to update document status' }), {
+        status: 500,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({ status: 'approved' }), {
+      headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
     });
   }
 
@@ -273,80 +286,3 @@ serve(async (req: Request) => {
     headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
   });
 });
-
-async function triggerExport(opts: {
-  supabase: ReturnType<typeof createClient>;
-  document: Record<string, unknown>;
-  table: string;
-  document_type: string;
-  document_id: string;
-  approval_attempt_id: string;
-  webappUrl: string;
-  exportSecret: string;
-  corsHeaders: Record<string, string>;
-}): Promise<Response> {
-  const {
-    supabase,
-    document,
-    table,
-    document_type,
-    document_id,
-    approval_attempt_id,
-    webappUrl,
-    exportSecret,
-    corsHeaders,
-  } = opts;
-
-  // Update document status to 'approving_pending_export'
-  const { error: exportStatusError } = await supabase
-    .from(table)
-    .update({ status: 'approving_pending_export' })
-    .eq('id', document_id);
-
-  if (exportStatusError) {
-    return new Response(JSON.stringify({ error: 'Failed to update document status' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
-  }
-
-  // Insert export job
-  const { error: insertExportError } = await supabase.from('document_export_jobs').insert({
-    document_id,
-    document_type,
-    org_id: document.org_id,
-    approval_attempt_id,
-    status: 'pending',
-    retry_count: 0,
-  });
-
-  if (insertExportError) {
-    return new Response(JSON.stringify({ error: 'Failed to create export job' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
-  }
-
-  // Trigger the export API route
-  if (webappUrl) {
-    try {
-      await fetch(`${webappUrl}/api/documents/${document_id}/export`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-export-secret': exportSecret,
-        },
-        body: JSON.stringify({
-          documentType: document_type,
-          approvalAttemptId: approval_attempt_id,
-        }),
-      });
-    } catch {
-      // Export triggered fire-and-forget; failure handled by retry UI
-    }
-  }
-
-  return new Response(JSON.stringify({ status: 'approving_pending_export' }), {
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  });
-}

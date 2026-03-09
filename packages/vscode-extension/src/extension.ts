@@ -7,7 +7,7 @@ import { AuthService } from "./host/AuthService.js";
 import { DashboardPanel, MissionDashboardViewProvider } from "./host/DashboardPanel.js";
 import type { BridgeSetupCallback } from "./host/DashboardPanel.js";
 import { RealtimeService } from "./host/RealtimeService.js";
-import { Engine } from "./engine/index.js";
+import { Engine, TaskGeneratorService } from "./engine/index.js";
 import { isCVWorkspace, createCVScaffold } from "./utils/workspace.js";
 import { RepoScanner } from "./engine/RepoScanner.js";
 import type { DashboardState, SyncConflictArtifact } from "./types/rpc.js";
@@ -199,6 +199,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const engineerName = bridge.getEngineerName?.() ?? undefined;
             const result = await engine.handoffService.activateHandoff(msg.handoffId, engineerName);
             if (result.success) {
+              const cfg = vscode.workspace.getConfiguration("codevision");
+              const projectId = cfg.get<string>("projectId") ?? "";
+              const orgId = cfg.get<string>("orgId") ?? "";
+              if (projectId && orgId) {
+                await engine.featureSessionService.ensureFeatureSessionForHandoff(msg.handoffId, projectId, orgId);
+              }
               try {
                 await engine.sessionOrchestrator.startHandoffSession(msg.handoffId, bridge);
               } catch (sessErr) {
@@ -232,6 +238,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
               console.warn("[CodeVision] Reconciliation is hard-blocked by policy.");
             }
             engine.planningSessionService.invalidateSessionCache("branch_rebase", bridge);
+            try {
+              await engine.sessionOrchestrator.startHandoffSession(msg.handoffId, bridge);
+            } catch (err) {
+              console.warn("[CodeVision] startHandoffSession (reconciliation) error:", err);
+            }
           } catch (err) {
             console.error("[CodeVision] confirmReconciliation error:", err);
           }
@@ -526,15 +537,165 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         case "COMMIT_APPROVED_TASK": {
           console.log(`[CodeVision] COMMIT_APPROVED_TASK: session=${msg.sessionId} specId=${msg.specId} taskId=${msg.taskId}`);
           try {
+            const session = engine.featureSessionService.getSession(msg.sessionId);
+            const engineerId = bridge.getEngineerId() ?? "";
+            const policyProfile: PolicyProfile = session?.policyProfileSnapshot ?? "balanced";
             await engine.sessionOrchestrator.commitApprovedTaskFiles(
               msg.sessionId,
               msg.specId,
               msg.taskId,
               msg.files,
               msg.baseMessage,
+              engineerId,
+              policyProfile,
             );
           } catch (err) {
             console.error("[CodeVision] commitApprovedTaskFiles error:", err);
+          }
+          break;
+        }
+        case "RUN_TASK": {
+          console.log(`[CodeVision] RUN_TASK: taskId=${msg.taskId} sessionId=${msg.sessionId}`);
+          bridge.postMessage({
+            type: "TASK_RUNNING",
+            requestId: crypto.randomUUID(),
+            timestamp: Date.now(),
+            taskId: msg.taskId,
+          });
+          try {
+            let sessionResolved = engine.featureSessionService.getSession(msg.sessionId);
+            if (!sessionResolved) {
+              await engine.featureSessionService.switchActiveSession(msg.sessionId, bridge);
+              sessionResolved = engine.featureSessionService.getSession(msg.sessionId);
+            }
+            if (!sessionResolved) {
+              bridge.postMessage({
+                type: "TASK_ERROR",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                taskId: msg.taskId,
+                error: "Feature session not found.",
+              });
+              break;
+            }
+            engine.featureSessionService.setTaskLifecycleState(msg.sessionId, "implementing");
+            const policyProfile: PolicyProfile = sessionResolved.policyProfileSnapshot;
+            const result = await engine.implementerPersonaService.runTask(
+              msg.taskId,
+              sessionResolved.featureId,
+              policyProfile,
+            );
+            engine.featureSessionService.setTaskLifecycleState(msg.sessionId, "review_ready");
+            bridge.postMessage({
+              type: "TASK_RESULT",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              taskId: result.taskId,
+              summary: result.summary,
+              editBlocks: result.editBlocks,
+              tierResolution: result.tierResolution,
+              policyProfile: result.policyProfile,
+            });
+          } catch (err) {
+            const sessionId = msg.sessionId;
+            if (sessionId) engine.featureSessionService.setTaskLifecycleState(sessionId, "idle");
+            bridge.postMessage({
+              type: "TASK_ERROR",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              taskId: msg.taskId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          break;
+        }
+        case "APPROVE_TASK": {
+          console.log(`[CodeVision] APPROVE_TASK: taskId=${msg.taskId} sessionId=${msg.sessionId}`);
+          try {
+            const session = engine.featureSessionService.getSession(msg.sessionId);
+            if (!session) {
+              bridge.postMessage({
+                type: "TASK_ERROR",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                taskId: msg.taskId,
+                error: "Feature session not found.",
+              });
+              break;
+            }
+            const specId = msg.specId?.trim() ?? "";
+            if (!specId) {
+              bridge.postMessage({
+                type: "TASK_ERROR",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                taskId: msg.taskId,
+                error: "Task approval requires a concrete specId; cannot resolve unambiguously.",
+              });
+              break;
+            }
+            const engineerId = bridge.getEngineerId() ?? "";
+            const policyProfile = session.policyProfileSnapshot;
+            const commitMessage = `cv: task ${msg.taskId}`;
+            const trace: import("./types/engine.js").CommitTraceMetadata = {
+              chronicleId: session.remoteIds?.chronicleId ?? "",
+              prdId: session.remoteIds?.prdId ?? "",
+              erdId: session.remoteIds?.erdId ?? "",
+              specId,
+              taskId: msg.taskId,
+              engineerId,
+              policyProfile,
+              orgId: session.orgId,
+              projectId: session.projectId,
+            };
+            const commitSha = await engine.gitService.applyAndCommitTaskEdits(
+              msg.editBlocks,
+              commitMessage,
+              trace,
+            );
+            await engine.gitService.updateTaskStatus(msg.taskId);
+            engine.featureSessionService.setTaskLifecycleState(msg.sessionId, "idle");
+            bridge.postMessage({
+              type: "TASK_COMMITTED",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              taskId: msg.taskId,
+              commitSha,
+            });
+          } catch (err) {
+            bridge.postMessage({
+              type: "TASK_ERROR",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              taskId: msg.taskId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          break;
+        }
+        case "REQUEST_TASK_CHANGES": {
+          console.log(`[CodeVision] REQUEST_TASK_CHANGES: taskId=${msg.taskId}`);
+          try {
+            const handoffId = await engine.featureSessionService.getHandoffIdForFeatureSession(msg.sessionId);
+            if (!handoffId) {
+              console.warn("[CodeVision] REQUEST_TASK_CHANGES: no handoff linked to feature session, cannot resolve planning session");
+              break;
+            }
+            let planningSessionId = engine.planningSessionService.getSessionIdByHandoffId(handoffId);
+            if (!planningSessionId) {
+              planningSessionId = await engine.planningSessionService.resumeSession(handoffId, bridge)
+                ?? await engine.planningSessionService.startSession(handoffId, bridge);
+            }
+            if (planningSessionId) {
+              await engine.planningSessionService.restartDplForSession(planningSessionId, bridge);
+              await engine.sessionOrchestrator.sendPlanningMessage(
+                planningSessionId,
+                `[REQUEST TASK CHANGES] Task "${msg.taskId}" feedback: ${msg.feedback}`,
+                bridge,
+              );
+            }
+          } catch (err) {
+            console.error("[CodeVision] REQUEST_TASK_CHANGES error:", err);
           }
           break;
         }
@@ -605,6 +766,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                           role: "ai",
                           content: "All ERD and specs approved — ready to generate tasks.",
                         });
+                        bridge.postMessage({
+                          type: "STATE_UPDATE",
+                          requestId: crypto.randomUUID(),
+                          timestamp: Date.now(),
+                          dashboardState: {
+                            initialized: true,
+                            activeHandoffId: session.handoffId,
+                            taskListSummary: [],
+                          },
+                        });
                         // Keep current session context; advance to implementation planning readiness (no new feature session).
                       }
                     }
@@ -660,6 +831,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                         timestamp: Date.now(),
                         role: "ai",
                         content: "All ERD and specs approved — ready to generate tasks.",
+                      });
+                      bridge.postMessage({
+                        type: "STATE_UPDATE",
+                        requestId: crypto.randomUUID(),
+                        timestamp: Date.now(),
+                        dashboardState: {
+                          initialized: true,
+                          activeHandoffId: session.handoffId,
+                          taskListSummary: [],
+                        },
                       });
                       // Keep current session context; advance to implementation planning readiness (no new feature session).
                     }
@@ -845,6 +1026,68 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
           break;
         }
+        case "GENERATE_TASKS": {
+          console.log(`[CodeVision] GENERATE_TASKS: featureSessionId=${msg.featureSessionId} specIds=${msg.specIds.join(",")}`);
+          try {
+            let session = engine.featureSessionService.getSession(msg.featureSessionId);
+            if (!session) {
+              await engine.featureSessionService.switchActiveSession(msg.featureSessionId, bridge);
+              session = engine.featureSessionService.getSession(msg.featureSessionId);
+            }
+            if (!session) {
+              bridge.postMessage({
+                type: "PLANNING_MESSAGE",
+                requestId: crypto.randomUUID(),
+                timestamp: Date.now(),
+                role: "ai",
+                content: "Task generation failed: feature session not found.",
+              });
+              break;
+            }
+            const token = await secretStorage.getSupabaseToken();
+            let taskSupabase = null;
+            if (token) {
+              const { createClient } = await import("@supabase/supabase-js");
+              const cfg = vscode.workspace.getConfiguration("codevision");
+              const url = cfg.get<string>("supabaseUrl") ?? "";
+              const anonKey = cfg.get<string>("supabaseAnonKey") ?? "";
+              if (url && anonKey) {
+                taskSupabase = createClient(url, anonKey, {
+                  global: { headers: { Authorization: `Bearer ${token}` } },
+                });
+              }
+            }
+            const taskGeneratorService = new TaskGeneratorService(
+              engine.aiRouter,
+              engine.policyEngine,
+              taskSupabase,
+              workspaceRoot,
+            );
+            await taskGeneratorService.generateTasks(
+              msg.featureSessionId,
+              msg.handoffId,
+              msg.specIds,
+              bridge,
+              {
+                featureId: session.featureId,
+                sessionId: session.sessionId,
+                policyProfileSnapshot: session.policyProfileSnapshot,
+                orgId: session.orgId,
+                projectId: session.projectId,
+              },
+            );
+          } catch (err) {
+            console.error("[CodeVision] GENERATE_TASKS error:", err);
+            bridge.postMessage({
+              type: "PLANNING_MESSAGE",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              role: "ai",
+              content: `Task generation error: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+          break;
+        }
         case "OPEN_PROVIDER_KEY_PAGE": {
           const PROVIDER_KEY_URLS: Record<string, string> = {
             anthropic: "https://console.anthropic.com/",
@@ -857,6 +1100,41 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
           break;
         }
+      }
+    });
+
+    // Host-side active-context switch: await switch so missing sessions are hydrated from
+    // persisted state before emitting FEATURE_SESSION_STARTED; then persist via upsert only
+    // (upsertEngineerSessionState is persistence only — not sufficient for UI context switching).
+    bridge.setSelectActiveFeatureHandler(async (featureSessionId) => {
+      await engine.featureSessionService.switchActiveSession(featureSessionId, bridge);
+      const userId = bridge.getEngineerId();
+      const activeOrgId = bridge.getOrgId();
+      if (userId && activeOrgId) {
+        realtimeService?.upsertEngineerSessionState(userId, activeOrgId, featureSessionId);
+      }
+      try {
+        const token = await secretStorage.getSupabaseToken();
+        const cfg = vscode.workspace.getConfiguration("codevision");
+        const url = cfg.get<string>("supabaseUrl") ?? "";
+        const anonKey = cfg.get<string>("supabaseAnonKey") ?? "";
+        if (token && url && anonKey) {
+          const { createClient } = await import("@supabase/supabase-js");
+          const tempClient = createClient(url, anonKey, {
+            global: { headers: { Authorization: `Bearer ${token}` } },
+          });
+          const { data } = await tempClient
+            .from("feature_sessions")
+            .select("handoff_id")
+            .eq("id", featureSessionId)
+            .single();
+          const handoffId = (data as { handoff_id?: string | null } | null)?.handoff_id;
+          if (handoffId) {
+            await engine.sessionOrchestrator.resumeHandoffSession(handoffId, bridge);
+          }
+        }
+      } catch (err) {
+        console.error("[CodeVision] SELECT_ACTIVE_FEATURE: could not resume planning session:", err);
       }
     });
 
@@ -903,7 +1181,47 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     realtimeService.setHandoffService(engine.handoffService);
     realtimeService.setSyncService(engine.syncService);
-    void realtimeService.start(userId, authService, activeProjectId);
+    await realtimeService.start(userId, authService, activeProjectId);
+
+    if (userId && activeOrgId && activeProjectId) {
+      const storedId = await realtimeService.readEngineerSessionState(userId, activeOrgId);
+      const featureList = await realtimeService.fetchFeatureList(activeProjectId);
+      const validId = featureList.some((r) => r.featureSessionId === storedId) ? storedId : null;
+      // Restore saved ID: rehydrate session if missing, then switch and broadcast active context.
+      if (validId) {
+        await engine.featureSessionService.switchActiveSession(validId, dashboardPanel.bridge);
+        try {
+          if (token) {
+            const cfg = vscode.workspace.getConfiguration("codevision");
+            const url = cfg.get<string>("supabaseUrl") ?? "";
+            const anonKey = cfg.get<string>("supabaseAnonKey") ?? "";
+            if (url && anonKey) {
+              const { createClient } = await import("@supabase/supabase-js");
+              const tempClient = createClient(url, anonKey, {
+                global: { headers: { Authorization: `Bearer ${token}` } },
+              });
+              const { data } = await tempClient
+                .from("feature_sessions")
+                .select("handoff_id")
+                .eq("id", validId)
+                .single();
+              const handoffId = (data as { handoff_id?: string | null } | null)?.handoff_id;
+              if (handoffId) {
+                await engine.sessionOrchestrator.resumeHandoffSession(handoffId, dashboardPanel.bridge);
+              }
+            }
+          }
+        } catch (err) {
+          console.error("[CodeVision] open-restore: could not resume planning session:", err);
+        }
+      }
+      dashboardPanel.bridge.postMessage({
+        type: "STATE_UPDATE",
+        requestId: crypto.randomUUID(),
+        timestamp: Date.now(),
+        dashboardState: { ...initialState, activeFeatureSessionId: validId },
+      });
+    }
   } else {
     void vscode.window.showInformationMessage(
       "Sign in to CodeVision to enable real-time collaboration features.",

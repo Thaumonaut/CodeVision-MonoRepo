@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { promisify } from "util";
 import * as vscode from "vscode";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
   GitService as IGitService,
   HandoffFile,
@@ -31,6 +32,11 @@ export type BranchNameConfirmationHandler = (proposal: {
 
 export class GitService implements IGitService {
   private branchNameConfirmation: BranchNameConfirmationHandler | null = null;
+  private supabase: SupabaseClient | null = null;
+
+  setSupabaseClient(client: SupabaseClient | null): void {
+    this.supabase = client;
+  }
 
   setBranchNameConfirmationHandler(handler: BranchNameConfirmationHandler | null): void {
     this.branchNameConfirmation = handler;
@@ -308,19 +314,109 @@ export class GitService implements IGitService {
   // Commit with trace metadata (T15)
   // -------------------------------------------------------------------------
 
+  /**
+   * Builds an apply plan from edit blocks (all action types including delete and multi-file).
+   * Pre-validates that deletes target existing files and write parents exist.
+   * Applies all writes then all deletes, stages, and commits. Rejects if any block cannot be applied.
+   */
+  async applyAndCommitTaskEdits(
+    blocks: Array<{ id: string; action_type: string; files: string[]; content?: string }>,
+    baseMessage: string,
+    trace: CommitTraceMetadata,
+  ): Promise<string> {
+    const required: (keyof CommitTraceMetadata)[] = [
+      "chronicleId",
+      "prdId",
+      "erdId",
+      "specId",
+      "taskId",
+      "engineerId",
+      "policyProfile",
+    ];
+    for (const key of required) {
+      const value = trace[key];
+      if (value === undefined || value === null || String(value).trim() === "") {
+        throw new Error(`Task commit requires trace field "${key}".`);
+      }
+    }
+
+    if (blocks.length === 0) {
+      throw new Error("Cannot apply empty edit block list; at least one block is required.");
+    }
+
+    const cwd = this.getWorkspaceRoot();
+    const writes: Array<{ path: string; content: string }> = [];
+    const deletes: string[] = [];
+
+    for (const block of blocks) {
+      if (block.action_type === "delete_file") {
+        for (const filePath of block.files) {
+          if (filePath.trim()) deletes.push(filePath);
+        }
+      } else {
+        const content = block.content ?? "";
+        if (block.files.length === 0 && content !== "") {
+          throw new Error(`Edit block ${block.id}: write block has no files path. Cannot apply.`);
+        }
+        for (const filePath of block.files) {
+          if (filePath.trim()) writes.push({ path: filePath, content });
+        }
+      }
+    }
+
+    for (const filePath of deletes) {
+      const absPath = path.join(cwd, filePath);
+      try {
+        await fs.promises.access(absPath);
+      } catch {
+        throw new Error(`Edit block cannot be applied: file to delete does not exist: ${filePath}`);
+      }
+    }
+
+    for (const { path: filePath } of writes) {
+      const absPath = path.join(cwd, filePath);
+      const dir = path.dirname(absPath);
+      await fs.promises.mkdir(dir, { recursive: true });
+    }
+
+    for (const file of writes) {
+      const absPath = path.join(cwd, file.path);
+      await fs.promises.writeFile(absPath, file.content, "utf8");
+    }
+
+    const writePaths = writes.map((f) => f.path);
+    if (writePaths.length > 0) await this.execGit(["add", ...writePaths], cwd);
+    if (deletes.length > 0) {
+      await this.execGit(["rm", ...deletes], cwd);
+    }
+
+    const trailers = [
+      `cv-chronicle-id: ${trace.chronicleId}`,
+      `cv-prd-id: ${trace.prdId}`,
+      `cv-erd-id: ${trace.erdId}`,
+      `cv-spec-id: ${trace.specId}`,
+      `cv-task-id: ${trace.taskId}`,
+      `cv-engineer-id: ${trace.engineerId}`,
+      `cv-policy-profile: ${trace.policyProfile}`,
+    ].join("\n");
+    const fullMessage = `${baseMessage}\n\n${trailers}`;
+    await this.execGit(["commit", "-m", fullMessage], cwd);
+    return this.execGit(["rev-parse", "HEAD"], cwd);
+  }
+
   async commitTaskFiles(
     files: Array<{ path: string; content: string }>,
     baseMessage: string,
     trace: CommitTraceMetadata,
   ): Promise<string> {
     const required: (keyof CommitTraceMetadata)[] = [
-      "orgId",
-      "projectId",
       "chronicleId",
       "prdId",
       "erdId",
       "specId",
       "taskId",
+      "engineerId",
+      "policyProfile",
     ];
     for (const key of required) {
       const value = trace[key];
@@ -333,13 +429,13 @@ export class GitService implements IGitService {
 
     const cwd = this.getWorkspaceRoot();
     const trailers = [
-      `cv-org-id: ${trace.orgId}`,
-      `cv-project-id: ${trace.projectId}`,
       `cv-chronicle-id: ${trace.chronicleId}`,
       `cv-prd-id: ${trace.prdId}`,
       `cv-erd-id: ${trace.erdId}`,
       `cv-spec-id: ${trace.specId}`,
       `cv-task-id: ${trace.taskId}`,
+      `cv-engineer-id: ${trace.engineerId}`,
+      `cv-policy-profile: ${trace.policyProfile}`,
     ].join("\n");
     const fullMessage = `${baseMessage}\n\n${trailers}`;
 
@@ -353,6 +449,12 @@ export class GitService implements IGitService {
     await this.execGit(["add", ...filePaths], cwd);
     await this.execGit(["commit", "-m", fullMessage], cwd);
     return this.execGit(["rev-parse", "HEAD"], cwd);
+  }
+
+  /** Updates task status to 'done' in Supabase after a successful commit. No-op if Supabase client is not set. */
+  async updateTaskStatus(taskId: string): Promise<void> {
+    if (!this.supabase) return;
+    await this.supabase.from("tasks").update({ status: "done" }).eq("id", taskId);
   }
 
   // -------------------------------------------------------------------------

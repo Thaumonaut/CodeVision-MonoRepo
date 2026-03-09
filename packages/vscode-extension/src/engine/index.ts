@@ -11,6 +11,7 @@ import { SessionOrchestrator } from "./SessionOrchestrator.js";
 import { LocalFeatureStore } from "./LocalFeatureStore.js";
 import { RepoScanner } from "./RepoScanner.js";
 import { SyncService } from "./SyncService.js";
+import { ImplementerPersonaService } from "./ImplementerPersonaService.js";
 import * as checklistDefaults from "./ChecklistDefaults.js";
 import * as vscode from "vscode";
 import { createClient } from "@supabase/supabase-js";
@@ -31,6 +32,7 @@ export class Engine {
   readonly sessionOrchestrator: SessionOrchestrator;
   readonly localFeatureStore: LocalFeatureStore;
   readonly syncService: SyncService;
+  readonly implementerPersonaService: ImplementerPersonaService;
   readonly checklistDefaults: typeof checklistDefaults;
 
   constructor(authToken: string | null = null, secretStorage: SecretStorageService, workspaceRoot: string = "") {
@@ -79,6 +81,17 @@ export class Engine {
       workspaceRoot || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "",
     );
 
+    const root = workspaceRoot || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
+    this.implementerPersonaService = new ImplementerPersonaService(
+      this.aiRouter,
+      this.policyEngine,
+      root,
+    );
+
+    if (syncSupabase) {
+      this.gitService.setSupabaseClient(syncSupabase);
+    }
+
     // SessionOrchestrator requires SyncService to gate task-start transitions
     // and to resume deferred reconciles on review approval (Fix 4), and GitService
     // for pre-task-start divergence check (Fix 2).
@@ -99,3 +112,4 @@ export class Engine {
 }
 
 export { RepoScanner };
+export { TaskGeneratorService } from "./TaskGeneratorService.js";

@@ -3,8 +3,10 @@
 import { useState, useTransition } from 'react';
 import type { FeatureHandoffStatus } from '@/lib/types';
 import { StatusBadge } from '@/components/ui/StatusBadge';
-import { sendToEngineering, createDocument } from '@/app/projects/[projectId]/actions';
+import { sendToEngineering } from '@/app/projects/[projectId]/actions';
 import { EngineeringStatusPanel } from './EngineeringStatusPanel';
+import { NewFeatureModal } from '@/components/editor/NewFeatureModal';
+import { DeleteFeatureDialog } from '@/components/editor/DeleteFeatureDialog';
 
 interface FeatureListProps {
   features: FeatureHandoffStatus[];
@@ -35,12 +37,14 @@ function getInitials(name: string): string {
 export function FeatureList({ features, projectId, orgId }: FeatureListProps) {
   const [featureStates, setFeatureStates] = useState<FeatureHandoffStatus[]>(features);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [showWizard, setShowWizard] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [artifactTrees, setArtifactTrees] = useState<Record<string, ArtifactTreeData>>({});
   const [loadingTreeIds, setLoadingTreeIds] = useState<Set<string>>(new Set());
   const [treeErrors, setTreeErrors] = useState<Record<string, string>>({});
+  const [deletingChronicleId, setDeletingChronicleId] = useState<string | null>(null);
 
   function getDisabledReason(f: FeatureHandoffStatus): string | null {
     const noChronicle = f.chronicleStatus !== 'approved';
@@ -186,17 +190,26 @@ export function FeatureList({ features, projectId, orgId }: FeatureListProps) {
 
   return (
     <div className="p-6 space-y-4">
-      <h2 className="text-sm font-semibold text-white/60 uppercase tracking-widest mb-6">Features</h2>
+      <div className="flex items-center justify-between mb-6">
+        <h2 className="text-sm font-semibold text-white/60 uppercase tracking-widest">Features</h2>
+        <button
+          type="button"
+          onClick={() => setShowWizard(true)}
+          className="px-3 py-1.5 text-xs font-medium rounded-lg bg-purple-900/40 border border-purple-600 text-purple-300 hover:bg-purple-800/50 transition-colors"
+        >
+          + New Feature
+        </button>
+      </div>
       {featureStates.length === 0 && (
         <div className="text-center py-16 space-y-4">
           <p className="text-white/30 text-sm">No features yet.</p>
-          <p className="text-white/20 text-xs">Create a Chronicle to define your first feature.</p>
+          <p className="text-white/20 text-xs">Create a feature to get started.</p>
           <button
             type="button"
-            onClick={() => void createDocument(projectId, 'chronicle')}
+            onClick={() => setShowWizard(true)}
             className="px-4 py-2 text-xs font-medium rounded-lg bg-purple-900/40 border border-purple-600 text-purple-300 hover:bg-purple-800/50 transition-colors"
           >
-            + New Chronicle
+            + New Feature
           </button>
         </div>
       )}
@@ -248,7 +261,14 @@ export function FeatureList({ features, projectId, orgId }: FeatureListProps) {
                   </div>
                 )}
               </div>
-              {handoffActive && <StatusBadge status="in_engineering" />}
+                {handoffActive && <StatusBadge status="in_engineering" />}
+                <button
+                  type="button"
+                  onClick={() => setDeletingChronicleId(f.chronicleId)}
+                  className="ml-2 text-xs text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded px-2 py-1 transition-colors"
+                >
+                  Delete
+                </button>
             </div>
 
             {/* Artifact tree (expanded) */}
@@ -504,6 +524,48 @@ export function FeatureList({ features, projectId, orgId }: FeatureListProps) {
           </div>
         );
       })}
+      {showWizard && (
+        <NewFeatureModal
+          projectId={projectId}
+          orgId={orgId}
+          onClose={() => setShowWizard(false)}
+        />
+      )}
+      {deletingChronicleId && (
+        <DeleteFeatureDialog
+          projectId={projectId}
+          chronicleId={deletingChronicleId}
+          hasActiveHandoff={
+            !!featureStates.find(
+              f =>
+                f.chronicleId === deletingChronicleId &&
+                f.latestHandoff &&
+                ACTIVE_HANDOFF_STATUSES.has(f.latestHandoff.status),
+            )
+          }
+          artifactSummary={{
+            chronicleTitle:
+              featureStates.find(f => f.chronicleId === deletingChronicleId)?.chronicleTitle ??
+              'Feature',
+            hasPrd:
+              !!featureStates.find(f => f.chronicleId === deletingChronicleId)?.prdId,
+            hasErd: false,
+            specCount: 0,
+            taskCount: 0,
+            handoffCount:
+              featureStates.find(f => f.chronicleId === deletingChronicleId && f.latestHandoff)
+                ? 1
+                : 0,
+          }}
+          onClose={() => {
+            setDeletingChronicleId(null);
+            // Optimistically remove the feature if it no longer exists after delete
+            setFeatureStates(prev =>
+              prev.filter(f => f.chronicleId !== deletingChronicleId),
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

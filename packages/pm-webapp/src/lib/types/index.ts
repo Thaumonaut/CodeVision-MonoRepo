@@ -115,6 +115,7 @@ export type V2SSEEvent =
   | ({ type: 'document_patch' } & DocumentPatchEvent)
   | { type: 'checklist_update'; item: string; complete: boolean; label?: string }
   | { type: 'readiness_signal'; ready: boolean }
+  | { type: 'wizard_complete' }
   | { type: 'complete'; message: string; [k: string]: unknown }
   | { type: 'error'; message: string }
   | { type: 'quarantine'; reason: string }
@@ -233,4 +234,42 @@ export type FeatureHandoffStatus = {
   erdId: string | null;
   erdStatus: string | null;
   specCount: number;
+  blockedTaskCount: number;
 };
+
+export type DashboardStats = {
+  planning: number;
+  inEngineering: number;
+  complete: number;
+  needsAttention: number;
+};
+
+export type NeedsAttentionItem = {
+  chronicleId: string;
+  chronicleTitle: string;
+  reason: string;
+  resolveHref: string;
+};
+
+/** Selection-action request contract for /api/ai/selection-action */
+export interface SelectionActionRequest {
+  documentId: string;
+  documentType: 'chronicle' | 'prd';
+  sectionKey: string;
+  action: SelectionAction;
+  selectedText: string;
+  expectedRevision: number;
+  selectionFingerprint: string;
+}
+
+export type SelectionAction = 'improve' | 'expand' | 'shorten' | 'rewrite';
+
+export interface SelectionActionSuccess {
+  replacementText: string;
+  appliedRevision: number;
+}
+
+export interface SelectionActionConflict {
+  code: 'revision_conflict' | 'selection_mismatch';
+  latestRevision: number;
+}

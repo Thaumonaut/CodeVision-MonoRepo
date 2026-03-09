@@ -60,7 +60,7 @@ export async function POST(
     const table = reviewRequest.document_type === 'chronicle' ? 'chronicles' : 'prds';
     await serviceSupabase
       .from(table)
-      .update({ status: 'draft' })
+      .update({ status: 'returned' })
       .eq('id', documentId);
 
     if (reviewRequest.author_id) {
@@ -116,7 +116,7 @@ export async function POST(
 
   const { error: updateError } = await serviceSupabase
     .from(table)
-    .update({ status: 'draft' })
+    .update({ status: 'returned' })
     .eq('id', documentId);
 
   if (updateError) {

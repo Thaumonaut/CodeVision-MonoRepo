@@ -5,7 +5,7 @@ import type { WebviewBridge } from "./WebviewBridge.js";
 import type { AuthService } from "./AuthService.js";
 import type { HandoffService } from "../engine/HandoffService.js";
 import type { SyncService } from "../engine/SyncService.js";
-import type { WebActivityFeature, SoftClaim } from "../types/rpc.js";
+import type { WebActivityFeature, SoftClaim, FeatureListRow } from "../types/rpc.js";
 
 interface SupabaseConfig {
   url: string;
@@ -42,6 +42,170 @@ export class RealtimeService {
     this.syncService = ss;
   }
 
+  async readEngineerSessionState(engineerId: string, orgId: string): Promise<string | null> {
+    if (!this.supabase) return null;
+    const { data, error } = await this.supabase
+      .from("engineer_session_state")
+      .select("active_feature_session_id")
+      .eq("engineer_id", engineerId)
+      .eq("org_id", orgId)
+      .single();
+    if (error || !data) return null;
+    const id = (data as { active_feature_session_id?: string | null }).active_feature_session_id;
+    return id ?? null;
+  }
+
+  upsertEngineerSessionState(engineerId: string, orgId: string, featureSessionId: string): void {
+    if (!this.supabase) return;
+    this.supabase
+      .from("engineer_session_state")
+      .upsert(
+        {
+          org_id: orgId,
+          engineer_id: engineerId,
+          active_feature_session_id: featureSessionId,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "org_id,engineer_id" },
+      )
+      .then(({ error }) => {
+        if (error) console.error("[CodeVision] RealtimeService: upsertEngineerSessionState error:", error);
+      });
+  }
+
+  /**
+   * Sessions are mapped to handoff aggregates via explicit handoff_id key. Sessions without a handoff_id use a default aggregate.
+   */
+  async fetchFeatureList(projectId: string): Promise<FeatureListRow[]> {
+    if (!this.supabase || !projectId) return [];
+    try {
+      const { data: sessionsRaw, error: sessionsError } = await this.supabase
+        .from("feature_sessions")
+        .select("id, current_stage, handoff_id, created_at")
+        .eq("project_id", projectId);
+
+      if (sessionsError || !sessionsRaw || sessionsRaw.length === 0) return [];
+
+      const sessions = sessionsRaw as { id: string; current_stage: string; handoff_id?: string | null; created_at?: string }[];
+
+      // Build per-handoff aggregates (title, branch, task counts, reconciliation). Fetch handoffs
+      // for this project to support deterministic mapping; include created_at for stable sort.
+      const { data: handoffsRaw } = await this.supabase
+        .from("handoff_packages")
+        .select("id, chronicle_id, branch_name, created_at")
+        .eq("project_id", projectId)
+        .in("status", ["active", "activating", "reconciling"]);
+      const handoffs = (handoffsRaw ?? []) as { id: string; chronicle_id: string; branch_name?: string; created_at?: string }[];
+
+      const chronicleIds = [...new Set(handoffs.map((h) => h.chronicle_id).filter(Boolean))];
+      let chronicleTitles: Map<string, string> = new Map();
+      if (chronicleIds.length > 0) {
+        const { data: chronicles } = await this.supabase
+          .from("chronicles")
+          .select("id, title")
+          .in("id", chronicleIds);
+        if (chronicles) chronicleTitles = new Map(chronicles.map((c: { id: string; title: string }) => [c.id, c.title]));
+      }
+
+      const { data: taskRows } = await this.supabase
+        .from("tasks")
+        .select("spec_id, status")
+        .eq("project_id", projectId);
+      const specIds = taskRows ? [...new Set((taskRows as { spec_id: string }[]).map((t) => t.spec_id))] : [];
+      let specToHandoff: Map<string, string> = new Map();
+      if (specIds.length > 0) {
+        const { data: specs } = await this.supabase.from("specs").select("id, erd_id").in("id", specIds);
+        if (specs && specs.length > 0) {
+          const erdIds = [...new Set((specs as { erd_id: string }[]).map((s) => s.erd_id))];
+          const { data: erds } = await this.supabase.from("erds").select("id, handoff_id").in("id", erdIds);
+          const erdToHandoff = new Map<string, string>();
+          for (const e of (erds ?? []) as { id: string; handoff_id: string | null }[]) {
+            if (e.handoff_id) erdToHandoff.set(e.id, e.handoff_id);
+          }
+          for (const sp of specs as { id: string; erd_id: string }[]) {
+            const hid = erdToHandoff.get(sp.erd_id);
+            if (hid) specToHandoff.set(sp.id, hid);
+          }
+        }
+      }
+
+      const handoffIdsForTasks = new Set(handoffs.map((h) => h.id));
+      const tasksByHandoff = new Map<string, { done: number; total: number }>();
+      const completedStatuses = new Set(["done", "completed"]);
+      for (const t of taskRows ?? []) {
+        const specId = (t as { spec_id: string }).spec_id;
+        const handoffId = specToHandoff.get(specId);
+        if (!handoffId || !handoffIdsForTasks.has(handoffId)) continue;
+        const cur = tasksByHandoff.get(handoffId) ?? { done: 0, total: 0 };
+        cur.total += 1;
+        if (completedStatuses.has((t as { status: string }).status)) cur.done += 1;
+        tasksByHandoff.set(handoffId, cur);
+      }
+
+      const handoffIdsForRecon = handoffs.map((h) => h.id);
+      const reconHandoffIds = new Set<string>();
+      if (handoffIdsForRecon.length > 0) {
+        const { data: reconEvents } = await this.supabase
+          .from("reconciliation_events")
+          .select("handoff_package_id")
+          .in("handoff_package_id", handoffIdsForRecon)
+          .in("status", ["pending"]);
+        for (const r of reconEvents ?? []) {
+          reconHandoffIds.add((r as { handoff_package_id: string }).handoff_package_id);
+        }
+      }
+
+      const sortKey = (row: { created_at?: string; id: string }) => row.created_at ?? row.id;
+      const sortedSessions = [...sessions].sort((a, b) =>
+        String(sortKey(a)).localeCompare(String(sortKey(b)), undefined, { numeric: true }),
+      );
+
+      const handoffAggregates: Array<{ featureName: string; branchName: string; tasksDone: number; tasksTotal: number; hasReconciliationPending: boolean }> = handoffs.map((h) => ({
+        featureName: chronicleTitles.get(h.chronicle_id) ?? "Feature",
+        branchName: h.branch_name ?? "",
+        tasksDone: tasksByHandoff.get(h.id)?.done ?? 0,
+        tasksTotal: tasksByHandoff.get(h.id)?.total ?? 0,
+        hasReconciliationPending: reconHandoffIds.has(h.id),
+      }));
+
+      const claimedHandoffIndex = new Map<string, number>();
+      handoffs.forEach((h, i) => {
+        claimedHandoffIndex.set(h.id, i);
+      });
+      const defaultAgg = { featureName: "Feature", branchName: "", tasksDone: 0, tasksTotal: 0, hasReconciliationPending: false };
+
+      return sortedSessions.map((s) => {
+        const handoffId = s.handoff_id ?? null;
+        const agg =
+          handoffId != null
+            ? (claimedHandoffIndex.has(handoffId) ? handoffAggregates[claimedHandoffIndex.get(handoffId)!]! : defaultAgg)
+            : defaultAgg;
+        return {
+          featureSessionId: s.id,
+          handoffId: handoffId ?? undefined,
+          featureName: agg.featureName,
+          currentStage: s.current_stage,
+          tasksDone: agg.tasksDone,
+          tasksTotal: agg.tasksTotal,
+          branchName: agg.branchName,
+          hasReconciliationPending: agg.hasReconciliationPending,
+          hasDivergence: false,
+        };
+      });
+    } catch (err) {
+      console.error("[CodeVision] RealtimeService: fetchFeatureList error:", err);
+      return [];
+    }
+  }
+
+  /** T22: push feature list to webview for sidebar. */
+  private _pushFeatureListUpdate(): void {
+    if (!this.projectId) return;
+    this.fetchFeatureList(this.projectId)
+      .then((rows) => this.bridge.sendFeatureListUpdate(rows))
+      .catch((err) => console.error("[CodeVision] RealtimeService: _pushFeatureListUpdate error:", err));
+  }
+
   /**
    * Starts Realtime subscriptions. Pass `userId` to also subscribe to the
    * session revocation channel. Pass `authService` to handle sign-out when
@@ -74,8 +238,8 @@ export class RealtimeService {
 
     this.supabase
       .channel("handoff_packages_changes")
-      .on("postgres_changes", handoffFilter, async (payload) => {
-        console.log("[CodeVision] RealtimeService: handoff_packages change", payload);
+      .on("postgres_changes", handoffFilter, async () => {
+        console.log("[CodeVision] RealtimeService: handoff_packages change");
         try {
           const packages = this.handoffService
             ? await this.handoffService.getQueuedHandoffs()
@@ -86,6 +250,7 @@ export class RealtimeService {
             timestamp: Date.now(),
             packages,
           });
+          void this._pushFeatureListUpdate();
         } catch (err) {
           console.error("[CodeVision] RealtimeService: failed to fetch queued handoffs:", err);
           this.bridge.postMessage({
@@ -100,6 +265,7 @@ export class RealtimeService {
         if (status === "SUBSCRIBED") {
           this.syncService?.setOffline(false);
           void this.syncService?.reconcile();
+          void this._pushFeatureListUpdate();
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
           this.syncService?.setOffline(true);
         }
@@ -110,8 +276,19 @@ export class RealtimeService {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "tasks" },
-        (payload) => {
-          console.log("[CodeVision] RealtimeService: tasks change", payload);
+        () => {
+          void this._pushFeatureListUpdate();
+        },
+      )
+      .subscribe();
+
+    this.supabase
+      .channel("reconciliation_events_changes")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "reconciliation_events" },
+        () => {
+          void this._pushFeatureListUpdate();
         },
       )
       .subscribe();
@@ -303,18 +480,28 @@ export class RealtimeService {
         } else if (hs === "active" || hs === "activating" || hs === "reconciling") {
           status = "Activated";
         }
+      } else if (chronicle.status === "syncing") {
+        status = "Syncing to Google Docs";
+      } else if (chronicle.status === "returned") {
+        status = "Returned";
       } else if (chronicle.status === "approved") {
-        if (prd?.status === "approved") {
+        if (prd?.status === "syncing") {
+          status = "Syncing to Google Docs";
+        } else if (prd?.status === "returned") {
+          status = "Returned";
+        } else if (prd?.status === "approved") {
           status = "Approved";
-        } else if (prd?.status === "review" || prd?.status === "approving_pending_export") {
-          status = "Approving/Syncing";
+        } else if (prd?.status === "review") {
+          status = "Awaiting Review";
         } else if (prd?.status === "draft") {
           status = "Awaiting Review";
         } else {
           status = "Approved";
         }
-      } else if (chronicle.status === "review" || chronicle.status === "approving_pending_export") {
-        status = "Approving/Syncing";
+      } else if (chronicle.status === "review") {
+        status = "Awaiting Review";
+      } else if (chronicle.status === "draft") {
+        status = "Drafting";
       } else {
         status = "Drafting";
       }

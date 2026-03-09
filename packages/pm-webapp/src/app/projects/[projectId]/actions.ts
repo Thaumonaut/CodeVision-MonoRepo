@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
 import { createServerClient, createServiceRoleClient } from "@/lib/supabase/server";
 import { getUser } from "@/lib/auth/index";
 
@@ -8,7 +9,9 @@ export async function createDocument(
   projectId: string,
   type: "chronicle" | "prd",
   chronicleId?: string,
-) {
+  initialStatus?: "draft" | "wizard",
+  initialContent?: Record<string, string>,
+): Promise<string | void> {
   const user = await getUser();
   if (!user) redirect("/login");
 
@@ -26,17 +29,30 @@ export async function createDocument(
   }
 
   const { org_id } = project;
+  const status = initialStatus ?? "draft";
 
   if (type === "chronicle") {
+    const insertPayload: {
+      project_id: string;
+      org_id: string;
+      author_id: string;
+      status: string;
+      title: string;
+      content_json?: Record<string, string> | null;
+    } = {
+      project_id: projectId,
+      org_id,
+      author_id: user.id,
+      status,
+      title: "Untitled Chronicle",
+    };
+    if (initialContent !== undefined) {
+      insertPayload.content_json = initialContent;
+    }
+
     const { data, error } = await supabase
       .from("chronicles")
-      .insert({
-        project_id: projectId,
-        org_id,
-        author_id: user.id,
-        status: "draft",
-        title: "Untitled Chronicle",
-      })
+      .insert(insertPayload)
       .select("id")
       .single();
 
@@ -44,6 +60,9 @@ export async function createDocument(
       throw new Error(error?.message ?? "Failed to create chronicle");
     }
 
+    if (status === "wizard") {
+      return data.id;
+    }
     redirect(`/projects/${projectId}/chronicles/${data.id}`);
   } else {
     // PRDs require an existing chronicle; use caller-supplied chronicleId or throw
@@ -125,6 +144,20 @@ export async function sendToEngineering(
     throw new Error("PRD must be approved before sending to engineering");
   }
 
+  // Guard: reject if a queued/activating/active/reconciling handoff already exists
+  const { count: activeCount, error: activeCheckError } = await supabase
+    .from("handoff_packages")
+    .select("id", { count: "exact", head: true })
+    .eq("chronicle_id", chronicleId)
+    .in("status", ["queued", "activating", "active", "reconciling"]);
+
+  if (activeCheckError) {
+    throw new Error(activeCheckError.message ?? "Failed to check existing handoffs");
+  }
+  if ((activeCount ?? 0) > 0) {
+    throw new Error("A handoff is already queued or active for this chronicle");
+  }
+
   const { count } = await supabase
     .from("handoff_packages")
     .select("id", { count: "exact", head: true })
@@ -151,4 +184,101 @@ export async function sendToEngineering(
   }
 
   return { success: true };
+}
+
+export async function deleteFeature(projectId: string, chronicleId: string): Promise<void> {
+  const user = await getUser();
+  if (!user) redirect("/login");
+
+  const baseUrl =
+    process.env.NEXT_PUBLIC_APP_URL ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null);
+  if (!baseUrl) {
+    throw new Error("Missing NEXT_PUBLIC_APP_URL or VERCEL_URL for server request");
+  }
+
+  const cookieStore = await cookies();
+  const res = await fetch(
+    `${baseUrl}/api/projects/${projectId}/features/${chronicleId}`,
+    {
+      method: "DELETE",
+      headers: { Cookie: cookieStore.toString() },
+      cache: "no-store",
+    },
+  );
+
+  if (res.status === 409) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(
+      (body as { error?: string })?.error ??
+        "Cannot delete: an active handoff exists. Cancel or archive the handoff first.",
+    );
+  }
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(
+      (body as { error?: string })?.error ?? "Failed to delete feature",
+    );
+  }
+
+  redirect(`/projects/${projectId}`);
+}
+
+export async function transitionWizardToDraft(
+  projectId: string,
+  chronicleId: string,
+): Promise<void> {
+  const user = await getUser();
+  if (!user) redirect("/login");
+
+  const supabase = createServerClient();
+
+  const { data: chronicle, error: fetchError } = await supabase
+    .from("chronicles")
+    .select("id, org_id, status")
+    .eq("id", chronicleId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+
+  if (fetchError) {
+    throw new Error(fetchError.message ?? "Failed to load chronicle");
+  }
+  if (!chronicle) {
+    throw new Error("Chronicle not found or does not belong to this project");
+  }
+
+  const { data: membership } = await supabase
+    .from("team_members")
+    .select("role")
+    .eq("user_id", user.id)
+    .eq("org_id", chronicle.org_id)
+    .maybeSingle();
+
+  if (!membership || !["pm", "admin"].includes(membership.role)) {
+    throw new Error("Forbidden");
+  }
+
+  if (chronicle.status !== "wizard") {
+    throw new Error("Only wizard chronicles can be transitioned to draft");
+  }
+
+  const service = createServiceRoleClient();
+  const { data: updated, error: updateError } = await service
+    .from("chronicles")
+    .update({ status: "draft", updated_at: new Date().toISOString() })
+    .eq("id", chronicleId)
+    .eq("project_id", projectId)
+    .eq("status", "wizard")
+    .select("id")
+    .maybeSingle();
+
+  if (updateError) {
+    throw new Error(updateError.message ?? "Failed to update chronicle");
+  }
+  if (!updated) {
+    throw new Error("Chronicle could not be updated (concurrent change or no longer in wizard status)");
+  }
+
+  redirect(`/projects/${projectId}/chronicles/${chronicleId}`);
 }

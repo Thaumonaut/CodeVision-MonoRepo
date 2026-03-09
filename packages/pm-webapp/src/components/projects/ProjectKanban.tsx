@@ -4,7 +4,8 @@ import type { ProjectWithStats } from "@/lib/types";
 const KANBAN_COLUMNS: { status: string; label: string }[] = [
   { status: "draft", label: "Draft" },
   { status: "review", label: "Review" },
-  { status: "approving_pending_export", label: "Approving / Syncing" },
+  { status: "returned", label: "Returned" },
+  { status: "syncing", label: "Syncing to Google Docs" },
   { status: "approved", label: "Approved" },
   { status: "in_engineering", label: "In Engineering" },
   { status: "done", label: "Done" },
@@ -49,7 +50,7 @@ export function ProjectKanban({ projects }: ProjectKanbanProps) {
                 <Link
                   key={project.id}
                   href={`/projects/${project.id}`}
-                  className="block bg-[#252525] border border-white/10 hover:border-white/25 rounded-lg px-3 py-2.5 cursor-pointer transition-colors"
+                  className={`block bg-[#252525] border border-white/10 hover:border-white/25 rounded-lg px-3 py-2.5 cursor-pointer transition-colors ${col.status === "returned" ? "border-l-2 border-l-amber-500" : ""}`}
                 >
                   <span className="text-white text-sm font-medium line-clamp-2">
                     {project.name}

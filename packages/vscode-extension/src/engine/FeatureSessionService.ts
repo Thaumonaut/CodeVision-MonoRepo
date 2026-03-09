@@ -107,6 +107,50 @@ export class FeatureSessionService {
     return session;
   }
 
+  /**
+   * Ensures a feature_sessions row exists for the given handoff (session-to-handoff link).
+   * Returns the feature session id. Used when activating a handoff so the feature list
+   * can join sessions to handoffs by handoff_id.
+   */
+  async ensureFeatureSessionForHandoff(
+    handoffId: string,
+    projectId: string,
+    orgId: string,
+  ): Promise<string | null> {
+    if (!this.supabase) return null;
+    const { data: existing } = await this.supabase
+      .from("feature_sessions")
+      .select("id")
+      .eq("handoff_id", handoffId)
+      .eq("project_id", projectId)
+      .maybeSingle();
+    if (existing && (existing as { id: string }).id) {
+      return (existing as { id: string }).id;
+    }
+    const sessionId = crypto.randomUUID();
+    const policyProfileSnapshot: PolicyProfile =
+      (vscode.workspace.getConfiguration("codevision").get<string>("policyProfile") as PolicyProfile | undefined)
+      ?? "balanced";
+    const { data: authData } = await this.supabase.auth.getUser();
+    const createdBy = authData?.user?.id;
+    if (!createdBy) return null;
+    const { error } = await this.supabase.from("feature_sessions").insert({
+      id: sessionId,
+      org_id: orgId,
+      project_id: projectId,
+      handoff_id: handoffId,
+      current_stage: "chronicle",
+      stage_statuses: {},
+      policy_profile_snapshot: policyProfileSnapshot,
+      created_by: createdBy,
+    });
+    if (error) {
+      console.warn("[CodeVision] FeatureSessionService: ensureFeatureSessionForHandoff insert error:", error);
+      return null;
+    }
+    return sessionId;
+  }
+
   async openExistingFeatureSession(featureId: string, bridge: WebviewBridge): Promise<FeatureSession | null> {
     try {
       const session = await this.localFeatureStore.readMeta(featureId);
@@ -223,8 +267,105 @@ export class FeatureSessionService {
     return this.sessions.get(sessionId);
   }
 
+  /** Resolves the handoff ID linked to this feature session (from Supabase). Used to find the planning session for Request Changes. */
+  async getHandoffIdForFeatureSession(sessionId: string): Promise<string | null> {
+    if (!this.supabase) return null;
+    const { data, error } = await this.supabase
+      .from("feature_sessions")
+      .select("handoff_id")
+      .eq("id", sessionId)
+      .maybeSingle();
+    if (error || !data) return null;
+    const handoffId = (data as { handoff_id?: string | null }).handoff_id;
+    return handoffId ?? null;
+  }
+
   getActiveSessionId(): string | null {
     return this.activeSessionId;
+  }
+
+  /**
+   * Loads or reconstructs session data when the session is not in memory (e.g. after
+   * restore from persisted state). Tries local store first (find feature whose meta
+   * has sessionId), then Supabase feature_sessions row by id.
+   */
+  private async _hydrateSession(sessionId: string): Promise<FeatureSession | null> {
+    const fromMap = this.sessions.get(sessionId);
+    if (fromMap) return fromMap;
+
+    const featureIds = await this.localFeatureStore.listFeatureIds();
+    for (const featureId of featureIds) {
+      try {
+        const meta = await this.localFeatureStore.readMeta(featureId);
+        if (meta.sessionId === sessionId) {
+          this.sessions.set(sessionId, meta);
+          return meta;
+        }
+      } catch {
+        // skip missing or invalid meta
+      }
+    }
+
+    if (!this.supabase) return null;
+    const { data: row, error } = await this.supabase
+      .from("feature_sessions")
+      .select("id, org_id, project_id, current_stage, stage_statuses, policy_profile_snapshot, created_at")
+      .eq("id", sessionId)
+      .maybeSingle();
+    if (error || !row) return null;
+
+    const r = row as {
+      id: string;
+      org_id: string;
+      project_id: string;
+      current_stage: string;
+      stage_statuses: unknown;
+      policy_profile_snapshot: string;
+      created_at: string;
+    };
+    const stageStatuses = (r.stage_statuses && typeof r.stage_statuses === "object" && !Array.isArray(r.stage_statuses))
+      ? (r.stage_statuses as StageStatuses)
+      : { chronicle: "locked", prd: "locked", erd: "locked", spec: "locked", tasks: "locked" as const };
+    const session: FeatureSession = {
+      sessionId: r.id,
+      featureId: r.id,
+      projectId: r.project_id,
+      orgId: r.org_id,
+      currentStage: (r.current_stage as FeatureStage) ?? "chronicle",
+      stageStatuses,
+      policyProfileSnapshot: (r.policy_profile_snapshot as PolicyProfile) ?? "balanced",
+      messages: [],
+      createdAt: r.created_at ?? new Date().toISOString(),
+    };
+    this.sessions.set(sessionId, session);
+    return session;
+  }
+
+  /**
+   * Sets the active feature session. If the session is not in memory, hydrates it
+   * from local store or Supabase before emitting FEATURE_SESSION_STARTED so the
+   * webview main panel reflects that feature's context. Only updates activeSessionId
+   * and broadcasts after session data is loaded or reconstructed.
+   */
+  async switchActiveSession(sessionId: string, bridge: WebviewBridge): Promise<void> {
+    let session = this.sessions.get(sessionId);
+    if (!session) {
+      session = await this._hydrateSession(sessionId);
+    }
+    if (session) {
+      this.activeSessionId = sessionId;
+      bridge.postMessage({
+        type: "FEATURE_SESSION_STARTED",
+        requestId: crypto.randomUUID(),
+        timestamp: Date.now(),
+        sessionId: session.sessionId,
+        featureId: session.featureId,
+        stages: this.stageStateMachine.buildStageLockInfos(session),
+        currentStage: session.currentStage,
+      });
+    } else {
+      console.warn("[CodeVision] FeatureSessionService: could not hydrate session:", sessionId);
+    }
   }
 
   /**

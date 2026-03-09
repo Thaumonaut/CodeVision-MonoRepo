@@ -181,23 +181,18 @@ describe("isHardBlocked", () => {
 // ---------------------------------------------------------------------------
 
 describe("classifyActionTier", () => {
+  it("add_test → green", () => expect(engine.classifyActionTier("add_test")).toBe("green"));
   it("format → green", () => expect(engine.classifyActionTier("format")).toBe("green"));
-  it("comment → green", () => expect(engine.classifyActionTier("comment")).toBe("green"));
-  it("docstring → green", () => expect(engine.classifyActionTier("docstring")).toBe("green"));
-  it("test_add → green", () => expect(engine.classifyActionTier("test_add")).toBe("green"));
-  it("import_reorder → green", () => expect(engine.classifyActionTier("import_reorder")).toBe("green"));
+  it("add_comment → green", () => expect(engine.classifyActionTier("add_comment")).toBe("green"));
 
-  it("dependency_change → yellow", () => expect(engine.classifyActionTier("dependency_change")).toBe("yellow"));
-  it("config_edit → yellow", () => expect(engine.classifyActionTier("config_edit")).toBe("yellow"));
-  it("api_modification → yellow", () => expect(engine.classifyActionTier("api_modification")).toBe("yellow"));
-  it("file_create → yellow", () => expect(engine.classifyActionTier("file_create")).toBe("yellow"));
-  it("type_change → yellow", () => expect(engine.classifyActionTier("type_change")).toBe("yellow"));
+  it("modify_file → yellow", () => expect(engine.classifyActionTier("modify_file")).toBe("yellow"));
+  it("create_file → yellow", () => expect(engine.classifyActionTier("create_file")).toBe("yellow"));
+  it("modify_config → yellow", () => expect(engine.classifyActionTier("modify_config")).toBe("yellow"));
+  it("unknown_action → yellow (default)", () => expect(engine.classifyActionTier("unknown_action")).toBe("yellow"));
 
-  it("file_delete → red", () => expect(engine.classifyActionTier("file_delete")).toBe("red"));
-  it("schema_migration → red", () => expect(engine.classifyActionTier("schema_migration")).toBe("red"));
-  it("auth_change → red", () => expect(engine.classifyActionTier("auth_change")).toBe("red"));
-  it("payment_logic → red", () => expect(engine.classifyActionTier("payment_logic")).toBe("red"));
-  it("security_change → red", () => expect(engine.classifyActionTier("security_change")).toBe("red"));
+  it("delete_file → red", () => expect(engine.classifyActionTier("delete_file")).toBe("red"));
+  it("modify_auth → red", () => expect(engine.classifyActionTier("modify_auth")).toBe("red"));
+  it("modify_migration → red", () => expect(engine.classifyActionTier("modify_migration")).toBe("red"));
 });
 
 // ---------------------------------------------------------------------------
@@ -213,17 +208,17 @@ describe("resolveHighestTier", () => {
   });
 
   it("all green blocks → 'green'", () => {
-    const blocks = [makeBlock("format"), makeBlock("comment"), makeBlock("docstring")];
+    const blocks = [makeBlock("add_test"), makeBlock("format"), makeBlock("add_comment")];
     expect(engine.resolveHighestTier(blocks)).toBe("green");
   });
 
   it("green + yellow blocks → 'yellow'", () => {
-    const blocks = [makeBlock("format"), makeBlock("dependency_change"), makeBlock("comment")];
+    const blocks = [makeBlock("format"), makeBlock("modify_file"), makeBlock("add_comment")];
     expect(engine.resolveHighestTier(blocks)).toBe("yellow");
   });
 
   it("green + yellow + red → 'red' (short-circuit)", () => {
-    const blocks = [makeBlock("format"), makeBlock("config_edit"), makeBlock("file_delete"), makeBlock("comment")];
+    const blocks = [makeBlock("format"), makeBlock("modify_config"), makeBlock("delete_file"), makeBlock("add_comment")];
     expect(engine.resolveHighestTier(blocks)).toBe("red");
   });
 });

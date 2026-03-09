@@ -17,7 +17,8 @@ const STATUS_PRIORITY: string[] = [
   "approved",
   "in_engineering",
   "review",
-  "approving_pending_export",
+  "returned",
+  "syncing",
 ];
 
 function deriveAggregateStatus(statuses: string[]): string {
@@ -53,6 +54,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     .from("projects")
     .select("id, org_id, name, created_at")
     .eq("org_id", orgId)
+    .is("archived_at", null)
     .order("created_at", { ascending: false });
 
   const projects = rawProjects ?? [];
@@ -65,11 +67,13 @@ export default async function DashboardPage({ searchParams }: PageProps) {
           supabase
             .from("chronicles")
             .select("id", { count: "exact", head: true })
-            .eq("project_id", project.id),
+            .eq("project_id", project.id)
+            .is("archived_at", null),
           supabase
             .from("prds")
             .select("id", { count: "exact", head: true })
-            .eq("project_id", project.id),
+            .eq("project_id", project.id)
+            .is("archived_at", null),
           supabase
             .from("handoff_packages")
             .select("id", { count: "exact", head: true })
@@ -78,11 +82,13 @@ export default async function DashboardPage({ searchParams }: PageProps) {
           supabase
             .from("chronicles")
             .select("status")
-            .eq("project_id", project.id),
+            .eq("project_id", project.id)
+            .is("archived_at", null),
           supabase
             .from("prds")
             .select("status")
-            .eq("project_id", project.id),
+            .eq("project_id", project.id)
+            .is("archived_at", null),
         ]);
 
       const allStatuses = [

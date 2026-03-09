@@ -9,6 +9,9 @@ interface Props {
   canGenerate: boolean;
   blockedReason?: string;
   requiresAcknowledgment: boolean;
+  reconciliationPending?: { handoffId: string; reason: string; reconciliationEventId?: string } | null;
+  onViewDiff?: (reconciliationEventId: string) => void;
+  onStartReconciliation?: () => void;
   onSendMessage: (text: string) => void;
   onGenerateArtifacts: (acknowledgedAssumptions?: string[]) => void;
 }
@@ -21,12 +24,18 @@ export function PlanningSession({
   canGenerate,
   blockedReason,
   requiresAcknowledgment,
+  reconciliationPending,
+  onViewDiff,
+  onStartReconciliation,
   onSendMessage,
   onGenerateArtifacts,
 }: Props) {
   const [inputText, setInputText] = useState("");
   const [showAcknowledge, setShowAcknowledge] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  const hasReconciliationDiffAvailable =
+    (reconciliationPending?.reconciliationEventId?.trim() ?? "") !== "";
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -49,6 +58,7 @@ export function PlanningSession({
   }
 
   function handleGenerateClick() {
+    if (reconciliationPending) return;
     if (canGenerate) {
       onGenerateArtifacts();
     } else if (requiresAcknowledgment) {
@@ -81,6 +91,42 @@ export function PlanningSession({
             {msg.content}
           </div>
         ))}
+        {reconciliationPending && (
+          <div style={warnStyles.warnCard}>
+            <div style={warnStyles.warnTitle}>
+              ⚠ New Handoff Version {reconciliationPending.reason ? `(${reconciliationPending.reason})` : ""}
+            </div>
+            <p style={warnStyles.warnText}>
+              A new handoff version was sent. All remaining tasks are paused until you reconcile.
+            </p>
+            <div style={warnStyles.warnActions}>
+              <button
+                type="button"
+                style={{
+                  ...warnStyles.btnDiff,
+                  ...(!hasReconciliationDiffAvailable ? { opacity: 0.4, cursor: "not-allowed" } : {}),
+                }}
+                disabled={!hasReconciliationDiffAvailable}
+                title={
+                  hasReconciliationDiffAvailable ? "View PRD diff" : "Diff unavailable until reconciliation event ID is present"
+                }
+                onClick={() => {
+                  if (!hasReconciliationDiffAvailable) return;
+                  onViewDiff?.(reconciliationPending.reconciliationEventId!);
+                }}
+              >
+                View Diff
+              </button>
+              <button
+                type="button"
+                style={warnStyles.btnReconcile}
+                onClick={() => onStartReconciliation?.()}
+              >
+                Start Reconciliation
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Readiness checklist */}
@@ -141,12 +187,12 @@ export function PlanningSession({
           <button
             style={{
               ...styles.generateBtn,
-              opacity: canGenerate ? 1 : requiresAcknowledgment ? 0.85 : 0.5,
-              cursor: canGenerate || requiresAcknowledgment ? "pointer" : "not-allowed",
+              opacity: reconciliationPending ? 0.35 : canGenerate ? 1 : requiresAcknowledgment ? 0.85 : 0.5,
+              cursor: reconciliationPending ? "not-allowed" : canGenerate || requiresAcknowledgment ? "pointer" : "not-allowed",
             }}
             onClick={handleGenerateClick}
-            disabled={!canGenerate && !requiresAcknowledgment}
-            title={canGenerate ? "Generate ERD + Specs" : blockedReason}
+            disabled={!!reconciliationPending || (!canGenerate && !requiresAcknowledgment)}
+            title={reconciliationPending ? "Reconcile first" : canGenerate ? "Generate ERD + Specs" : blockedReason}
           >
             Generate ERD + Specs
           </button>
@@ -296,5 +342,53 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 11,
     color: "#e0a040",
     lineHeight: "1.5",
+  },
+};
+
+const warnStyles: Record<string, React.CSSProperties> = {
+  warnCard: {
+    backgroundColor: "#2a1a0a",
+    border: "1px solid #5a3a0a",
+    borderRadius: 8,
+    padding: "12px 16px",
+    marginTop: 8,
+  },
+  warnTitle: {
+    fontSize: 12,
+    fontWeight: 600,
+    color: "#ffbb55",
+    marginBottom: 6,
+  },
+  warnText: {
+    margin: "0 0 10px",
+    fontSize: 11,
+    color: "#ddaa66",
+    lineHeight: 1.5,
+  },
+  warnActions: {
+    display: "flex",
+    gap: 8,
+  },
+  btnDiff: {
+    padding: "6px 12px",
+    backgroundColor: "#3a2a0a",
+    border: "1px solid #5a4a0a",
+    borderRadius: 6,
+    color: "#ddaa66",
+    fontSize: 11,
+    fontWeight: 500,
+    cursor: "pointer",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+  },
+  btnReconcile: {
+    padding: "6px 12px",
+    backgroundColor: "#1a3a1a",
+    border: "1px solid #3a6a3a",
+    borderRadius: 6,
+    color: "#7dcc7d",
+    fontSize: 11,
+    fontWeight: 500,
+    cursor: "pointer",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
   },
 };

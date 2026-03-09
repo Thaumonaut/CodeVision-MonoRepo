@@ -30,8 +30,14 @@ import type {
   ConfirmBranchNameMessage,
   ResolveRebaseMessage,
   ApplyRebaseMessage,
+  TaskResultMessage,
+  RunTaskMessage,
+  ApproveTaskMessage,
+  RequestTaskChangesMessage,
+  DeleteTaskMessage,
+  GenerateTasksMessage,
 } from "./types/rpc.js";
-import type { ConvertToManagedMessage } from "./types/rpc.js";
+import type { ConvertToManagedMessage, FeatureListRow, ReconciliationDiffPayload, SelectActiveFeatureMessage } from "./types/rpc.js";
 import { WelcomeState } from "./components/WelcomeState.js";
 import { ScanProgressView } from "./components/ScanProgressView.js";
 import { BaselineFeatureList } from "./components/BaselineFeatureList.js";
@@ -94,14 +100,37 @@ export function App() {
   const [baselineFeatures, setBaselineFeatures] = useState<BaselineFeature[] | null>(null);
   const [selectedFeatureForConversion, setSelectedFeatureForConversion] = useState<BaselineFeature | null>(null);
   const [showWelcome, setShowWelcome] = useState(false);
+  const [featureList, setFeatureList] = useState<FeatureListRow[]>([]);
+  const [activeFeatureSessionId, setActiveFeatureSessionId] = useState<string | null>(null);
+  const [reconciliationPendingByHandoff, setReconciliationPendingByHandoff] = useState<Record<string, {
+    handoffId: string;
+    affectedTaskIds: string[];
+    reason: string;
+    reconciliationEventId?: string;
+  }>>({});
+  const [reconciliationDiff, setReconciliationDiff] = useState<ReconciliationDiffPayload | null>(null);
+  const [reconciliationDiffLoading, setReconciliationDiffLoading] = useState(false);
+  const [reconciliationDiffError, setReconciliationDiffError] = useState<string | null>(null);
+  const [taskResult, setTaskResult] = useState<TaskResultMessage | null>(null);
+  const [taskRunning, setTaskRunning] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
     const handler = (event: MessageEvent<HostToWebviewMessage>) => {
       const msg = event.data;
       switch (msg.type) {
         case "STATE_UPDATE":
-          setDashboardState(msg.dashboardState);
+          setDashboardState((prev) => ({ ...prev, ...msg.dashboardState }));
           if (msg.dashboardState.initialized) setShowWelcome(false);
+          if (msg.dashboardState.activeFeatureSessionId !== undefined) {
+            setActiveFeatureSessionId(msg.dashboardState.activeFeatureSessionId ?? null);
+          }
+          if (msg.dashboardState.featureList !== undefined) {
+            setFeatureList(msg.dashboardState.featureList);
+          }
+          break;
+        case "FEATURE_LIST_UPDATE":
+          setFeatureList(msg.rows);
           break;
         case "SHOW_WELCOME_STATE":
           setShowWelcome(true);
@@ -122,6 +151,20 @@ export function App() {
           setFailedActivations((prev) => ({ ...prev, [msg.packageId]: msg.error }));
           break;
         case "RECONCILIATION_REQUIRED":
+          setReconciliationPendingByHandoff((prev) => ({
+            ...prev,
+            [msg.handoffId]: {
+              handoffId: msg.handoffId,
+              affectedTaskIds: msg.affectedTaskIds,
+              reason: msg.reason,
+              ...(msg.reconciliationEventId !== undefined ? { reconciliationEventId: msg.reconciliationEventId } : {}),
+            },
+          }));
+          break;
+        case "RECONCILIATION_DIFF_UPDATE":
+          setReconciliationDiff(msg.payload);
+          setReconciliationDiffError(msg.error ?? null);
+          setReconciliationDiffLoading(false);
           break;
         case "AUTH_REVOKED":
           setAuthRevoked(true);
@@ -296,6 +339,42 @@ export function App() {
               ),
             };
           });
+          break;
+        case "TASK_RUNNING":
+          setTaskRunning(msg.taskId);
+          break;
+        case "TASK_RESULT":
+          setTaskResult(msg);
+          setTaskRunning(null);
+          break;
+        case "TASK_COMMITTED":
+          setTaskResult(null);
+          setDashboardState(prev => ({
+            ...prev,
+            taskListSummary: prev.taskListSummary.map(t =>
+              t.id === msg.taskId ? { ...t, status: "completed" as const } : t,
+            ),
+          }));
+          break;
+        case "TASK_ERROR":
+          setTaskRunning(null);
+          setTaskResult(null);
+          break;
+        case "TASK_DELETED":
+          setDashboardState((prev) => ({
+            ...prev,
+            taskListSummary: prev.taskListSummary.filter((t) => t.id !== msg.taskId),
+          }));
+          setDeleteError(null);
+          break;
+        case "TASK_DELETE_ERROR":
+          setDeleteError(msg.error);
+          break;
+        case "TASKS_GENERATED":
+          setDashboardState((prev) => ({
+            ...prev,
+            taskListSummary: msg.tasks,
+          }));
           break;
       }
     };
@@ -503,6 +582,68 @@ export function App() {
     } satisfies ApplyRebaseMessage);
   }
 
+  function handleSelectActiveFeature(id: string): void {
+    setActiveFeatureSessionId(id);
+    vscodeApi.postMessage({
+      type: "SELECT_ACTIVE_FEATURE",
+      featureSessionId: id,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    } satisfies SelectActiveFeatureMessage);
+  }
+
+  function handleViewDiff(reconciliationEventId: string): void {
+    const trimmed = reconciliationEventId?.trim() ?? "";
+    if (!trimmed) {
+      setReconciliationDiffError("No reconciliation event ID available. Cannot load diff.");
+      setReconciliationDiff({
+        reconciliationEventId: "",
+        oldVersion: "",
+        newVersion: "",
+        oldMarkdown: "",
+        newMarkdown: "",
+        aiSummary: null,
+      });
+      setReconciliationDiffLoading(false);
+      return;
+    }
+    setReconciliationDiffLoading(true);
+    setReconciliationDiffError(null);
+    vscodeApi.postMessage({
+      type: "GET_RECONCILIATION_DIFF",
+      reconciliationEventId: trimmed,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    });
+  }
+
+  function handleDismissDiff(): void {
+    setReconciliationDiff(null);
+    setReconciliationDiffError(null);
+  }
+
+  function handleStartReconciliation(): void {
+    const activeHandoffId =
+      featureSession && activeFeatureSessionId
+        ? (featureList.find((r) => r.featureSessionId === activeFeatureSessionId)?.handoffId ?? null)
+        : dashboardState.activeHandoffId ?? null;
+    const pending = activeHandoffId ? reconciliationPendingByHandoff[activeHandoffId] ?? null : null;
+    if (!pending) return;
+    setReconciliationDiff(null);
+    setReconciliationPendingByHandoff((prev) => {
+      const next = { ...prev };
+      delete next[pending.handoffId];
+      return next;
+    });
+    vscodeApi.postMessage({
+      type: "CONFIRM_RECONCILIATION",
+      handoffId: pending.handoffId,
+      taskIds: pending.affectedTaskIds,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    });
+  }
+
   function handleConvertToManaged(
     featureId: string,
     name: string,
@@ -534,6 +675,74 @@ export function App() {
       timestamp: Date.now(),
     } satisfies ResolveSyncConflictMessage);
   }
+
+  function handleRunTask(taskId: string, sessionId: string): void {
+    vscodeApi.postMessage({
+      type: "RUN_TASK",
+      taskId,
+      sessionId,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    } satisfies RunTaskMessage);
+  }
+
+  function handleApproveTask(taskId: string, editBlocks: import("./types/rpc.js").EditBlockWithTier[], specId: string): void {
+    const sessionId = featureSession?.sessionId ?? "";
+    vscodeApi.postMessage({
+      type: "APPROVE_TASK",
+      taskId,
+      editBlocks,
+      sessionId,
+      specId,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    } satisfies ApproveTaskMessage);
+  }
+
+  function handleRequestTaskChanges(taskId: string, feedback: string): void {
+    const sessionId = featureSession?.sessionId ?? "";
+    vscodeApi.postMessage({
+      type: "REQUEST_TASK_CHANGES",
+      taskId,
+      feedback,
+      sessionId,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    } satisfies RequestTaskChangesMessage);
+  }
+
+  function handleDeleteTask(taskId: string): void {
+    setDeleteError(null);
+    vscodeApi.postMessage({
+      type: "DELETE_TASK",
+      taskId,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    } satisfies DeleteTaskMessage);
+  }
+
+  function handleGenerateTasks(featureSessionId: string, handoffId: string, specIds: string[]): void {
+    vscodeApi.postMessage({
+      type: "GENERATE_TASKS",
+      featureSessionId,
+      handoffId,
+      specIds,
+      requestId: crypto.randomUUID(),
+      timestamp: Date.now(),
+    } satisfies GenerateTasksMessage);
+  }
+
+  function handleEscalateTier(_blockId: string, _newTier: import("./types/rpc.js").ConsentTier): void {
+    // Escalation state is kept in TaskResultPanel and reflected in the APPROVE_TASK payload when the user approves.
+  }
+
+  const activeHandoffId =
+    featureSession && activeFeatureSessionId
+      ? (featureList.find((r) => r.featureSessionId === activeFeatureSessionId)?.handoffId ?? null)
+      : dashboardState.activeHandoffId ?? null;
+  const activeReconciliationPending = activeHandoffId
+    ? (reconciliationPendingByHandoff[activeHandoffId] ?? null)
+    : null;
 
   if (authRevoked) {
     return (
@@ -603,6 +812,9 @@ export function App() {
   return (
     <DashboardShell
       dashboardState={dashboardState}
+      featureList={featureList}
+      activeFeatureSessionId={activeFeatureSessionId}
+      onSelectActiveFeature={handleSelectActiveFeature}
       handoffPackages={handoffPackages}
       activatingId={activatingId}
       failedActivations={failedActivations}
@@ -610,6 +822,15 @@ export function App() {
       {...(planningSession !== null ? { planningSession } : {})}
       {...(featureSession !== null ? { featureSession } : {})}
       {...(specsGenerated !== null ? { specsGenerated } : {})}
+      taskResult={taskResult}
+      taskRunning={taskRunning}
+      onRunTask={handleRunTask}
+      onApproveTask={handleApproveTask}
+      onRequestTaskChanges={handleRequestTaskChanges}
+      onEscalateTier={handleEscalateTier}
+      onDeleteTask={handleDeleteTask}
+      taskDeleteError={deleteError ?? undefined}
+      onGenerateTasks={handleGenerateTasks}
       onSendMessage={handleSendMessage}
       onGenerateArtifacts={handleGenerateArtifacts}
       onApproveSpec={handleApproveSpec}
@@ -627,6 +848,13 @@ export function App() {
       onMerge={handleMerge}
       webActivityFeatures={webActivityFeatures}
       onSoftClaim={handleSoftClaim}
+      reconciliationPending={activeReconciliationPending}
+      reconciliationDiff={reconciliationDiff}
+      reconciliationDiffLoading={reconciliationDiffLoading}
+      reconciliationDiffError={reconciliationDiffError}
+      onViewDiff={handleViewDiff}
+      onDismissDiff={handleDismissDiff}
+      onStartReconciliation={handleStartReconciliation}
       {...(branchNameProposal !== null ? { branchNameProposal } : {})}
       {...(rebaseRequired !== null ? { rebaseRequired } : {})}
       {...(rebaseProposal !== null ? { rebaseProposal } : {})}

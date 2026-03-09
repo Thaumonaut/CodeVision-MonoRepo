@@ -13,10 +13,11 @@ export async function PATCH(
 
   const { documentId } = params;
   const body = await req.json();
-  const { documentType, contentJson, expectedRevision } = body as {
+  const { documentType, contentJson, expectedRevision, title } = body as {
     documentType: 'chronicle' | 'prd';
-    contentJson: object;
-    expectedRevision: number;
+    contentJson?: object;
+    expectedRevision?: number;
+    title?: string;
   };
 
   const supabase = createServerClient();
@@ -43,16 +44,31 @@ export async function PATCH(
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
+  const isContentUpdate = contentJson !== undefined;
+  const updatePayload: {
+    revision?: number;
+    updated_at: string;
+    content_json?: object;
+    title?: string;
+  } = {
+    updated_at: new Date().toISOString(),
+  };
+  if (isContentUpdate) {
+    updatePayload.content_json = contentJson;
+    updatePayload.revision = doc.revision + 1;
+  }
+  if (title !== undefined && typeof title === 'string') {
+    updatePayload.title = title.trim() || undefined;
+  }
+
+  const matchRevision = isContentUpdate ? (expectedRevision ?? doc.revision) : doc.revision;
+
   const { data: updated, error: updateError } = await supabase
     .from(table)
-    .update({
-      content_json: contentJson,
-      revision: doc.revision + 1,
-      updated_at: new Date().toISOString(),
-    })
+    .update(updatePayload)
     .eq('id', documentId)
-    .eq('revision', expectedRevision)
-    .select('content_json, revision')
+    .eq('revision', matchRevision)
+    .select('content_json, revision, title')
     .maybeSingle();
 
   if (updateError) {

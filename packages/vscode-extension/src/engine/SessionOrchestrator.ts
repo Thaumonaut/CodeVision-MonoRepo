@@ -124,19 +124,23 @@ export class SessionOrchestrator {
     taskId: string,
     files: Array<{ path: string; content: string }>,
     baseMessage: string,
+    engineerId: string,
+    policyProfile: import("../types/engine.js").PolicyProfile,
   ): Promise<string> {
     const session = this.featureSessionService.getSession(sessionId);
     if (!session) {
       throw new Error(`Session not found: ${sessionId}. Cannot commit approved-task files without an active feature session.`);
     }
     const trace: CommitTraceMetadata = {
-      orgId: session.orgId,
-      projectId: session.projectId,
       chronicleId: session.remoteIds?.chronicleId ?? "",
       prdId: session.remoteIds?.prdId ?? "",
       erdId: session.remoteIds?.erdId ?? "",
       specId,
       taskId,
+      engineerId,
+      policyProfile,
+      orgId: session.orgId,
+      projectId: session.projectId,
     };
     return this.gitService.commitTaskFiles(files, baseMessage, trace);
   }

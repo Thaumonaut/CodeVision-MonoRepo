@@ -517,6 +517,14 @@ export class PlanningSessionService {
     return entry ? entry[0] : null;
   }
 
+  /** Returns the planning session ID for the given handoff, or null if none in memory. */
+  getSessionIdByHandoffId(handoffId: string): string | null {
+    for (const [sessionId, session] of this.sessions) {
+      if (session.handoffId === handoffId) return sessionId;
+    }
+    return null;
+  }
+
   getSession(sessionId: string): PlanningSession | undefined {
     return this.sessions.get(sessionId);
   }

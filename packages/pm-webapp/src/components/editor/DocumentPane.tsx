@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CHRONICLE_SECTIONS, PRD_SECTIONS } from '@/lib/editor/patches';
 import type { ChecklistItem, ConflictPatch } from '@/lib/types';
+import { MarkdownSectionEditorDynamic, type MarkdownSectionEditorRef } from './MarkdownSectionEditorDynamic';
+import { SelectionToolbar } from './SelectionToolbar';
 
 interface DocumentPaneProps {
   documentType: 'chronicle' | 'prd';
@@ -29,13 +31,33 @@ export function DocumentPane({
 }: DocumentPaneProps) {
   const [localContent, setLocalContent] = useState<Record<string, string>>(contentJson);
   const [patchHighlights, setPatchHighlights] = useState<Set<string>>(new Set());
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [activeSectionKey, setActiveSectionKey] = useState<string | null>(null);
   const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const currentRevisionRef = useRef(revision);
   const conflictsOpenRef = useRef(false);
+  const localContentRef = useRef(localContent);
+
+  const sectionRefsMap = useRef(new Map<string, React.RefObject<MarkdownSectionEditorRef | null>>());
+  function getSectionRef(key: string): React.RefObject<MarkdownSectionEditorRef | null> {
+    if (!sectionRefsMap.current.has(key)) {
+      sectionRefsMap.current.set(key, { current: null });
+    }
+    return sectionRefsMap.current.get(key)!;
+  }
+  useEffect(() => {
+    if (!toastMessage) return;
+    const t = setTimeout(() => setToastMessage(null), 4000);
+    return () => clearTimeout(t);
+  }, [toastMessage]);
 
   useEffect(() => {
     currentRevisionRef.current = revision;
   }, [revision]);
+
+  useEffect(() => {
+    localContentRef.current = localContent;
+  }, [localContent]);
 
   useEffect(() => {
     const prevKeys = Object.keys(localContent);
@@ -69,7 +91,7 @@ export function DocumentPane({
 
   const saveField = useCallback(
     async (fieldKey: string, value: string) => {
-      const newContent = { ...localContent, [fieldKey]: value };
+      const newContent = { ...localContentRef.current, [fieldKey]: value };
       try {
         const res = await fetch(`/api/documents/${documentId}`, {
           method: 'PATCH',
@@ -88,7 +110,7 @@ export function DocumentPane({
         // ignore save errors
       }
     },
-    [documentId, documentType, localContent, onContentChange],
+    [documentId, documentType, onContentChange],
   );
 
   function handleFieldChange(key: string, value: string) {
@@ -143,6 +165,19 @@ export function DocumentPane({
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
+      {toastMessage && (
+        <div className="flex items-center justify-between gap-2 px-4 py-2 bg-yellow-900/30 border-b border-yellow-700/40 text-sm text-yellow-200">
+          <span>{toastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="text-yellow-400 hover:text-yellow-300"
+            aria-label="Dismiss"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {conflictPatches.length > 0 && (
         <details className="border-b border-white/10 bg-yellow-900/20">
           <summary className="px-4 py-2 text-xs font-medium text-yellow-400 cursor-pointer select-none hover:bg-yellow-900/30">
@@ -190,30 +225,30 @@ export function DocumentPane({
               <label className="text-xs font-bold uppercase tracking-wider text-white/40">
                 {label}
               </label>
-              <textarea
+              <MarkdownSectionEditorDynamic
+                ref={getSectionRef(key)}
+                sectionKey={key}
                 value={localContent[key] ?? ''}
-                onChange={e => !readOnly && handleFieldChange(key, e.target.value)}
-                onBlur={e => {
-                  if (readOnly) return;
-                  if (debounceTimers.current[key]) {
-                    clearTimeout(debounceTimers.current[key]);
-                  }
-                  saveField(key, e.target.value);
-                }}
                 readOnly={readOnly}
-                rows={4}
-                className={`w-full bg-[#252525] border rounded-lg p-3 text-sm text-white resize-none focus:outline-none transition-colors ${
-                  readOnly ? 'opacity-70 cursor-default' : ''
-                } ${
-                  isHighlighted
-                    ? 'border-blue-500/60'
-                    : 'border-white/10 focus:border-white/30'
-                }`}
+                onChange={handleFieldChange}
+                isHighlighted={isHighlighted}
+                onSectionFocus={setActiveSectionKey}
               />
             </div>
           );
         })}
       </div>
+
+      {activeSectionKey && !readOnly && (
+        <SelectionToolbar
+          documentId={documentId}
+          documentType={documentType}
+          sectionKey={activeSectionKey}
+          expectedRevision={revision}
+          editorRef={getSectionRef(activeSectionKey)}
+          onRevisionConflict={() => setToastMessage('Content changed — please retry your action.')}
+        />
+      )}
 
       {checklistItems.length > 0 && (
         <div className="sticky bottom-0 bg-[#1e1e1e] border-t border-white/10 px-4 py-3 space-y-1.5">

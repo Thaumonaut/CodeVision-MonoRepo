@@ -11,29 +11,21 @@ import type {
 import type { DashboardState } from "../types/rpc.js";
 
 const RED_ACTIONS = new Set([
-  "file_delete",
-  "schema_migration",
-  "auth_change",
-  "payment_logic",
-  "destructive_refactor",
-  "security_change",
+  "delete_file",
+  "modify_auth",
+  "modify_migration",
 ]);
 
 const YELLOW_ACTIONS = new Set([
-  "dependency_change",
-  "config_edit",
-  "api_modification",
-  "file_create",
-  "type_change",
+  "modify_file",
+  "create_file",
+  "modify_config",
 ]);
 
 const GREEN_ACTIONS = new Set([
+  "add_test",
   "format",
-  "comment",
-  "docstring",
-  "test_add",
-  "import_reorder",
-  "lint_fix",
+  "add_comment",
 ]);
 
 export class PolicyEngine implements IPolicyEngine {

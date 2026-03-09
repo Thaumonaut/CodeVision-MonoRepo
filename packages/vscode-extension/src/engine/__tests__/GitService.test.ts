@@ -23,25 +23,25 @@ vi.mock("child_process", () => ({ execFile: execFileMock }));
 
 import { GitService } from "../GitService.js";
 
-/** Seven cv-* trailer lines required in approved-task commits (governance). */
+/** Seven cv-* trailer lines required in approved-task commits (T13 governance). */
 const REQUIRED_TRACE_TRAILERS = [
-  "cv-org-id",
-  "cv-project-id",
   "cv-chronicle-id",
   "cv-prd-id",
   "cv-erd-id",
   "cv-spec-id",
   "cv-task-id",
+  "cv-engineer-id",
+  "cv-policy-profile",
 ] as const;
 
 const REQUIRED_TRACE_KEYS: (keyof CommitTraceMetadata)[] = [
-  "orgId",
-  "projectId",
   "chronicleId",
   "prdId",
   "erdId",
   "specId",
   "taskId",
+  "engineerId",
+  "policyProfile",
 ];
 
 describe("GitService", () => {
@@ -64,13 +64,13 @@ describe("GitService", () => {
     it("throws when any trace field is missing or empty", async () => {
       const gitService = new GitService();
       const incompleteTrace: CommitTraceMetadata = {
-        orgId: "org-1",
-        projectId: "proj-1",
         chronicleId: "chr-1",
         prdId: "prd-1",
         erdId: "erd-1",
         specId: "spec-1",
         taskId: "",
+        engineerId: "eng-1",
+        policyProfile: "balanced",
       };
 
       await expect(
@@ -88,13 +88,13 @@ describe("GitService", () => {
       await fs.writeFile(path.join(workspaceRoot, "task-file.txt"), "content", "utf-8");
 
       const trace: CommitTraceMetadata = {
-        orgId: "org-1",
-        projectId: "proj-1",
         chronicleId: "chr-1",
         prdId: "prd-1",
         erdId: "erd-1",
         specId: "spec-1",
         taskId: "task-1",
+        engineerId: "eng-1",
+        policyProfile: "balanced",
       };
 
       await gitService.commitTaskFiles(
@@ -122,13 +122,13 @@ describe("GitService", () => {
       await fs.writeFile(path.join(workspaceRoot, "task-file.txt"), "content", "utf-8");
 
       const trace: CommitTraceMetadata = {
-        orgId: "org-1",
-        projectId: "proj-1",
         chronicleId: "chr-1",
         prdId: "prd-1",
         erdId: "erd-1",
         specId: "spec-1",
         taskId: "task-1",
+        engineerId: "eng-1",
+        policyProfile: "balanced",
       };
 
       await gitService.commitTaskFiles(

@@ -46,6 +46,13 @@ const EMIT_SETUP_STRUCTURED_SCHEMA = {
       type: "array" as const,
       items: { type: "string" as const },
     },
+    step_transition: {
+      type: "object" as const,
+      properties: {
+        step: { type: "number" as const },
+        label: { type: "string" as const },
+      },
+    },
   },
 };
 
@@ -229,6 +236,7 @@ You MUST call the \`emit_setup_structured\` tool at the end of each response wit
 - \`constitution_updates\` (optional): { architectural?, security?, design_system?, testing?, immutability? } — only keys you have new content for.
 - \`brief_update\` (optional): one-paragraph summary when captured.
 - \`tech_stack\` (optional): string array when captured.
+- \`step_transition\` (optional): When the current topic is sufficiently complete and you are moving to the next topic, include \`step_transition: { step, label }\` in the tool call. Emit step 1 when Brief is complete, step 2 when Tech Stack is complete, step 3 when Constitution is complete.
 
 If you cannot use tools, append exactly: ---STRUCTURED--- (newline) then a single line of JSON with the same keys. Keep the interview conversational and brief.`;
   }
@@ -263,6 +271,7 @@ type SetupStructuredBlock = {
   constitution_updates?: Partial<Record<string, string>>;
   brief_update?: string;
   tech_stack?: string[];
+  step_transition?: { step: number; label: string };
 };
 
 function buildQuestionCardPayload(structured: SetupStructuredBlock): Record<string, unknown> {
@@ -440,6 +449,17 @@ export async function POST(
                         ),
                       );
                     }
+                    if (structured.step_transition && typeof structured.step_transition.step === "number") {
+                      await writer.write(
+                        encoder.encode(
+                          `data: ${JSON.stringify({
+                            type: "step_transition",
+                            step: structured.step_transition.step,
+                            label: structured.step_transition.label ?? "",
+                          })}\n\n`,
+                        ),
+                      );
+                    }
                     await writer.write(
                       encoder.encode(
                         `data: ${JSON.stringify({
@@ -477,6 +497,17 @@ export async function POST(
                   await writer.write(
                     encoder.encode(
                       `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
+                    ),
+                  );
+                }
+                if (structured.step_transition && typeof structured.step_transition.step === "number") {
+                  await writer.write(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        type: "step_transition",
+                        step: structured.step_transition.step,
+                        label: structured.step_transition.label ?? "",
+                      })}\n\n`,
                     ),
                   );
                 }
@@ -549,6 +580,17 @@ export async function POST(
                         ),
                       );
                     }
+                    if (structured.step_transition && typeof structured.step_transition.step === "number") {
+                      await writer.write(
+                        encoder.encode(
+                          `data: ${JSON.stringify({
+                            type: "step_transition",
+                            step: structured.step_transition.step,
+                            label: structured.step_transition.label ?? "",
+                          })}\n\n`,
+                        ),
+                      );
+                    }
                     await writer.write(
                       encoder.encode(
                         `data: ${JSON.stringify({
@@ -586,6 +628,17 @@ export async function POST(
                   await writer.write(
                     encoder.encode(
                       `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
+                    ),
+                  );
+                }
+                if (structured.step_transition && typeof structured.step_transition.step === "number") {
+                  await writer.write(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        type: "step_transition",
+                        step: structured.step_transition.step,
+                        label: structured.step_transition.label ?? "",
+                      })}\n\n`,
                     ),
                   );
                 }
@@ -674,6 +727,17 @@ export async function POST(
                 await writer.write(
                   encoder.encode(
                     `data: ${JSON.stringify(buildQuestionCardPayload(structured))}\n\n`,
+                  ),
+                );
+              }
+              if (structured.step_transition && typeof structured.step_transition.step === "number") {
+                await writer.write(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      type: "step_transition",
+                      step: structured.step_transition.step,
+                      label: structured.step_transition.label ?? "",
+                    })}\n\n`,
                   ),
                 );
               }

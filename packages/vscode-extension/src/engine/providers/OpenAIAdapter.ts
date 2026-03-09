@@ -37,6 +37,7 @@ export class OpenAIAdapter implements LLMProvider {
         max_tokens: request.maxTokens ?? DEFAULT_MAX_TOKENS,
         messages,
       }),
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
     });
 
     if (!response.ok) {

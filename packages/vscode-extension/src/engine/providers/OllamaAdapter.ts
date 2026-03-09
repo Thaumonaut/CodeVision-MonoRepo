@@ -31,6 +31,7 @@ export class OllamaAdapter implements LLMProvider {
         messages: this.buildMessages(request),
         stream: false,
       }),
+      ...(request.signal !== undefined ? { signal: request.signal } : {}),
     });
 
     if (!response.ok) {

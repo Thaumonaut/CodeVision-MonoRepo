@@ -1,14 +1,16 @@
 import { useState } from "react";
-import type { DashboardState, HandoffPackageSummary, ChatMessage, ChecklistItem, ERDSummary, SpecSummary, StageLockInfo, SyncConflictArtifact, WebActivityFeature, RebaseProposal } from "../types/rpc.js";
+import type { DashboardState, FeatureListRow, HandoffPackageSummary, ChatMessage, ChecklistItem, ERDSummary, SpecSummary, StageLockInfo, SyncConflictArtifact, WebActivityFeature, RebaseProposal, TaskResultMessage, EditBlockWithTier } from "../types/rpc.js";
 import { HandoffQueue } from "./HandoffQueue.js";
 import { AIProviderSettings } from "./AIProviderSettings.js";
 import { PlanningSession } from "./PlanningSession.js";
 import { SpecReview } from "./SpecReview.js";
 import { StageIndicator } from "./StageIndicator.js";
 import { FeaturePipelineView } from "./FeaturePipelineView.js";
+import { TaskResultPanel } from "./TaskResultPanel.js";
 import { ConflictResolver } from "./ConflictResolver.js";
 import { BranchConfirmationPanel } from "./BranchConfirmationPanel.js";
 import { RebaseResolutionPanel } from "./RebaseResolutionPanel.js";
+import { ReconciliationDiffPanel } from "./ReconciliationDiffPanel.js";
 
 type ActiveTab = "dashboard" | "settings";
 
@@ -35,6 +37,9 @@ interface FeatureSessionState {
 
 interface Props {
   dashboardState: DashboardState;
+  featureList?: FeatureListRow[];
+  activeFeatureSessionId?: string | null;
+  onSelectActiveFeature?: (id: string) => void;
   handoffPackages: HandoffPackageSummary[];
   activatingId: string | null;
   failedActivations: Record<string, string>;
@@ -68,13 +73,30 @@ interface Props {
   onCancelBranchName?: () => void;
   onResolveRebase?: (featureId: string) => void;
   onApplyRebase?: (featureId: string) => void;
+  reconciliationPending?: { handoffId: string; affectedTaskIds: string[]; reason: string; reconciliationEventId?: string } | null;
+  reconciliationDiff?: import("../types/rpc.js").ReconciliationDiffPayload | null;
+  reconciliationDiffLoading?: boolean;
+  reconciliationDiffError?: string | null;
+  onViewDiff?: (reconciliationEventId: string) => void;
+  onDismissDiff?: () => void;
+  onStartReconciliation?: () => void;
+  taskResult?: TaskResultMessage | null;
+  taskRunning?: string | null;
+  onRunTask?: (taskId: string, sessionId: string) => void;
+  onApproveTask?: (taskId: string, editBlocks: EditBlockWithTier[], specId: string) => void;
+  onRequestTaskChanges?: (taskId: string, feedback: string) => void;
+  onEscalateTier?: (blockId: string, newTier: import("../types/rpc.js").ConsentTier) => void;
+  onDeleteTask?: (taskId: string) => void;
+  taskDeleteError?: string;
+  onGenerateTasks?: (featureSessionId: string, handoffId: string, specIds: string[]) => void;
 }
 
 function getStatusColor(status: WebActivityFeature["status"]): string {
   switch (status) {
     case "Drafting": return "#666";
     case "Awaiting Review": return "#d4a017";
-    case "Approving/Syncing": return "#c87800";
+    case "Returned": return "#e0a040";
+    case "Syncing to Google Docs": return "#4a9eff";
     case "Approved": return "#4caf50";
     case "Handoff Queued": return "#4a9eff";
     case "Activated": return "#9c6bf7";
@@ -179,8 +201,70 @@ function WebActivitySection({ features, currentEngineerId, onSoftClaim, isDiverg
   );
 }
 
+function FeatureListSidebar({
+  featureList,
+  activeFeatureSessionId,
+  onSelect,
+}: {
+  featureList: FeatureListRow[];
+  activeFeatureSessionId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  if (featureList.length === 0) {
+    return (
+      <div style={featureListSidebarStyles.empty}>
+        <p style={featureListSidebarStyles.emptyText}>No features yet</p>
+        <p style={featureListSidebarStyles.emptySub}>Activate a handoff to see features here.</p>
+      </div>
+    );
+  }
+  return (
+    <div style={featureListSidebarStyles.list}>
+      {featureList.map((row) => {
+        const isActive = row.featureSessionId === activeFeatureSessionId;
+        const progress = row.tasksTotal > 0 ? `${row.tasksDone}/${row.tasksTotal}` : "—";
+        return (
+          <button
+            key={row.featureSessionId}
+            type="button"
+            style={{
+              ...featureListSidebarStyles.row,
+              ...(isActive ? featureListSidebarStyles.rowActive : {}),
+            }}
+            onClick={() => onSelect(row.featureSessionId)}
+          >
+            <div style={featureListSidebarStyles.rowName} title={row.featureName}>
+              {row.featureName}
+            </div>
+            <div style={featureListSidebarStyles.rowMeta}>
+              <span style={featureListSidebarStyles.stage}>{row.currentStage}</span>
+              <span style={featureListSidebarStyles.progress}>{progress}</span>
+              {row.branchName && (
+                <span style={featureListSidebarStyles.branch} title={row.branchName}>
+                  {row.branchName}
+                </span>
+              )}
+            </div>
+            <div style={featureListSidebarStyles.badges}>
+              {row.hasReconciliationPending && (
+                <span style={featureListSidebarStyles.badgeRecon}>Recon</span>
+              )}
+              {row.hasDivergence && (
+                <span style={featureListSidebarStyles.badgeDiverged}>Diverged</span>
+              )}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function DashboardShell({
   dashboardState,
+  featureList = [],
+  activeFeatureSessionId = null,
+  onSelectActiveFeature,
   handoffPackages,
   activatingId,
   failedActivations,
@@ -214,9 +298,26 @@ export function DashboardShell({
   onCancelBranchName,
   onResolveRebase,
   onApplyRebase,
+  reconciliationPending,
+  reconciliationDiff,
+  reconciliationDiffLoading,
+  reconciliationDiffError,
+  onViewDiff,
+  onDismissDiff,
+  onStartReconciliation,
+  taskResult,
+  taskRunning,
+  onRunTask,
+  onApproveTask,
+  onRequestTaskChanges,
+  onEscalateTier,
+  onDeleteTask,
+  taskDeleteError,
+  onGenerateTasks,
 }: Props) {
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
   const [showRebasePanel, setShowRebasePanel] = useState(false);
+  const [pendingDeleteTaskId, setPendingDeleteTaskId] = useState<string | null>(null);
   const hasActiveHandoff = Boolean(dashboardState.activeHandoffId);
   const hasQueue = handoffPackages.length > 0;
   const isDiverged = Boolean(dashboardState.branchStatus?.isDiverged);
@@ -236,6 +337,13 @@ export function DashboardShell({
         <div style={styles.sidebarHeader}>
           <span style={styles.sidebarTitle}>{sidebarTitle}</span>
         </div>
+
+        <FeatureListSidebar
+          featureList={featureList}
+          activeFeatureSessionId={activeFeatureSessionId ?? null}
+          onSelect={onSelectActiveFeature ?? (() => undefined)}
+        />
+
         {featureSession && !planningSession ? (
           <>
             <StageIndicator
@@ -291,6 +399,9 @@ export function DashboardShell({
             canGenerate={planningSession.canGenerate}
             {...(planningSession.blockedReason !== undefined ? { blockedReason: planningSession.blockedReason } : {})}
             requiresAcknowledgment={planningSession.requiresAcknowledgment}
+            reconciliationPending={reconciliationPending ?? undefined}
+            onViewDiff={onViewDiff}
+            onStartReconciliation={onStartReconciliation}
             onSendMessage={msg => onSendMessage(planningSession.sessionId, msg)}
             onGenerateArtifacts={ack => onGenerateArtifacts(planningSession.sessionId, ack)}
           />
@@ -344,6 +455,15 @@ export function DashboardShell({
         <main style={activeTab === "settings" ? styles.main : styles.mainFill}>
           {activeTab === "settings" ? (
             <AIProviderSettings />
+          ) : reconciliationDiff ? (
+            <ReconciliationDiffPanel
+              payload={reconciliationDiff}
+              isLoading={reconciliationDiffLoading}
+              error={reconciliationDiffError}
+              onStartReconciliation={onStartReconciliation ?? (() => undefined)}
+              onDismiss={onDismissDiff ?? (() => undefined)}
+              onRetryGenerateSummary={id => onViewDiff?.(id)}
+            />
           ) : branchNameProposal ? (
             <BranchConfirmationPanel
               proposed={branchNameProposal.proposed}
@@ -370,13 +490,135 @@ export function DashboardShell({
               onKeepRemote={onKeepRemote ?? (() => undefined)}
               onMerge={onMerge ?? (() => undefined)}
             />
-          ) : featureSession && !specsGenerated ? (
-            <FeaturePipelineView
-              featureId={featureSession.featureId}
-              stages={featureSession.stages}
-              currentStage={featureSession.currentStage}
-              onSelectStage={stage => onSelectStage(featureSession.sessionId, stage)}
+          ) : taskResult ? (
+            <TaskResultPanel
+              taskId={taskResult.taskId}
+              taskTitle={dashboardState.taskListSummary.find(t => t.id === taskResult!.taskId)?.title ?? taskResult.taskId.slice(0, 8)}
+              summary={taskResult.summary}
+              editBlocks={taskResult.editBlocks}
+              tierResolution={taskResult.tierResolution}
+              policyProfile={taskResult.policyProfile}
+              onApprove={(tid, blocks) => {
+                const specId = dashboardState.taskListSummary.find(t => t.id === tid)?.specId ?? "";
+                onApproveTask?.(tid, blocks, specId);
+              }}
+              onRequestChanges={(tid, feedback) => onRequestTaskChanges?.(tid, feedback)}
+              onEscalateTier={onEscalateTier}
             />
+          ) : featureSession && !specsGenerated ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "24px", flex: 1 }}>
+              <FeaturePipelineView
+                featureId={featureSession.featureId}
+                stages={featureSession.stages}
+                currentStage={featureSession.currentStage}
+                onSelectStage={stage => onSelectStage(featureSession.sessionId, stage)}
+              />
+              {featureSession.currentStage === "tasks" && allSpecsApproved && dashboardState.taskListSummary.length === 0 && onGenerateTasks && (
+                <div style={taskListStyles.section}>
+                  <div style={taskListStyles.sectionLabel}>Tasks</div>
+                  <button
+                    type="button"
+                    style={taskListStyles.runBtn}
+                    onClick={() => {
+                      const handoffId = dashboardState.activeHandoffId ?? "";
+                      const specIds = specsGenerated?.specs
+                        .filter(s => s.status === "approved")
+                        .map(s => s.specId) ?? [];
+                      onGenerateTasks(featureSession.sessionId, handoffId, specIds);
+                    }}
+                  >
+                    Generate Tasks
+                  </button>
+                </div>
+              )}
+              {featureSession.currentStage === "tasks" && dashboardState.taskListSummary.length > 0 && (
+                <div style={taskListStyles.section}>
+                  <div style={taskListStyles.sectionLabel}>Tasks</div>
+                  {taskDeleteError && (
+                    <div style={taskListStyles.deleteErrorBanner}>{taskDeleteError}</div>
+                  )}
+                  <div style={taskListStyles.list}>
+                    {(() => {
+                      const tasks = dashboardState.taskListSummary;
+                      const specIds = Array.from(
+                        new Set(tasks.map(t => t.specId ?? "__ungrouped__")),
+                      );
+                      return specIds.map(sid => (
+                        <div key={sid}>
+                          <div style={taskListStyles.specGroupLabel}>
+                            {sid === "__ungrouped__" ? "Ungrouped" : `SPEC: ${sid}`}
+                          </div>
+                          {tasks
+                            .filter(t => (t.specId ?? "__ungrouped__") === sid)
+                            .map((task) => {
+                              const isRunning = taskRunning === task.id;
+                              const isDisabled = isRunning || task.status === "completed" || task.status === "blocked";
+                              const isPendingDelete = pendingDeleteTaskId === task.id;
+                              return (
+                                <div key={task.id} style={taskListStyles.row}>
+                                  <span style={taskListStyles.taskTitle}>{task.title}</span>
+                                  {task.assignee_type === "human" && (
+                                    <span style={taskListStyles.manualBadge}>Manual</span>
+                                  )}
+                                  {isPendingDelete ? (
+                                    <div style={taskListStyles.confirmRow}>
+                                      <span style={taskListStyles.deleteLabel}>Delete?</span>
+                                      <button
+                                        type="button"
+                                        style={taskListStyles.confirmDeleteBtn}
+                                        onClick={() => {
+                                          onDeleteTask?.(task.id);
+                                          setPendingDeleteTaskId(null);
+                                        }}
+                                      >
+                                        Confirm
+                                      </button>
+                                      <button
+                                        type="button"
+                                        style={taskListStyles.cancelDeleteBtn}
+                                        onClick={() => setPendingDeleteTaskId(null)}
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <span style={taskListStyles.taskStatus}>{task.status}</span>
+                                      {!isDisabled && (
+                                        <button
+                                          type="button"
+                                          style={{
+                                            ...taskListStyles.runBtn,
+                                            ...(isDisabled ? taskListStyles.runBtnDisabled : {}),
+                                          }}
+                                          disabled={isDisabled}
+                                          onClick={() => onRunTask?.(task.id, featureSession.sessionId)}
+                                        >
+                                          {isRunning ? "Running…" : "Run Task"}
+                                        </button>
+                                      )}
+                                      {onDeleteTask && (
+                                        <button
+                                          type="button"
+                                          style={taskListStyles.deleteBtn}
+                                          onClick={() => setPendingDeleteTaskId(task.id)}
+                                          title="Delete task"
+                                        >
+                                          ×
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+                        </div>
+                      ));
+                    })()}
+                  </div>
+                </div>
+              )}
+            </div>
           ) : specsGenerated ? (
             <SpecReview
               erds={specsGenerated.erds}
@@ -461,6 +703,25 @@ export function DashboardShell({
     </div>
   );
 }
+
+const taskListStyles: Record<string, React.CSSProperties> = {
+  section: { display: "flex", flexDirection: "column", gap: "8px", padding: "0 32px 32px" },
+  sectionLabel: { fontSize: "12px", fontWeight: 600, color: "#888", textTransform: "uppercase" as const },
+  list: { display: "flex", flexDirection: "column", gap: "8px" },
+  row: { display: "flex", alignItems: "center", gap: "12px", padding: "10px 12px", backgroundColor: "#252526", borderRadius: "6px", border: "1px solid #3a3a3a" },
+  taskTitle: { flex: 1, fontSize: "13px", color: "#e0e0e0" },
+  taskStatus: { fontSize: "11px", color: "#888", textTransform: "capitalize" as const },
+  runBtn: { padding: "6px 14px", fontSize: "12px", fontWeight: 600, backgroundColor: "#7C6AF7", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer", fontFamily: "inherit" },
+  runBtnDisabled: { opacity: 0.5, cursor: "not-allowed" },
+  deleteBtn: { padding: "2px 8px", fontSize: "16px", lineHeight: 1, fontWeight: 400, backgroundColor: "transparent", color: "#c44", border: "1px solid rgba(204, 68, 68, 0.5)", borderRadius: "4px", cursor: "pointer", fontFamily: "inherit" },
+  confirmDeleteBtn: { padding: "6px 12px", fontSize: "12px", fontWeight: 600, backgroundColor: "#c44", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer", fontFamily: "inherit" },
+  cancelDeleteBtn: { padding: "6px 12px", fontSize: "12px", fontWeight: 600, backgroundColor: "transparent", color: "#888", border: "1px solid #555", borderRadius: "4px", cursor: "pointer", fontFamily: "inherit" },
+  confirmRow: { display: "flex", alignItems: "center", gap: "8px" },
+  deleteLabel: { fontSize: "12px", color: "#c44" },
+  deleteErrorBanner: { fontSize: "12px", color: "#e0a040", backgroundColor: "rgba(224, 160, 64, 0.15)", padding: "8px 12px", borderRadius: "4px", border: "1px solid rgba(224, 160, 64, 0.4)" },
+  specGroupLabel: { fontSize: "10px", fontWeight: 700, color: "#666", textTransform: "uppercase" as const, letterSpacing: "0.08em", padding: "8px 0 4px", marginTop: "4px" },
+  manualBadge: { fontSize: "10px", color: "#e0a040", backgroundColor: "rgba(224,160,64,0.15)", border: "1px solid rgba(224,160,64,0.4)", borderRadius: "4px", padding: "2px 6px", flexShrink: 0 },
+};
 
 const styles: Record<string, React.CSSProperties> = {
   root: {
@@ -760,5 +1021,94 @@ const webActivityStyles: Record<string, React.CSSProperties> = {
     borderColor: "#7C6AF7",
     color: "#9c8af7",
     backgroundColor: "rgba(124, 106, 247, 0.1)",
+  },
+};
+
+const featureListSidebarStyles: Record<string, React.CSSProperties> = {
+  empty: {
+    padding: "12px 18px",
+    borderBottom: "1px solid #2a2a2a",
+  },
+  emptyText: {
+    margin: 0,
+    fontSize: "12px",
+    fontWeight: 600,
+    color: "#666",
+  },
+  emptySub: {
+    margin: "4px 0 0",
+    fontSize: "11px",
+    color: "#555",
+    lineHeight: 1.4,
+  },
+  list: {
+    borderBottom: "1px solid #2a2a2a",
+    overflowY: "auto" as const,
+    maxHeight: "200px",
+  },
+  row: {
+    display: "block",
+    width: "100%",
+    textAlign: "left" as const,
+    padding: "8px 18px",
+    border: "none",
+    borderBottom: "1px solid #252525",
+    background: "none",
+    color: "#e0e0e0",
+    fontFamily: "var(--vscode-font-family, system-ui, sans-serif)",
+    cursor: "pointer",
+  },
+  rowActive: {
+    backgroundColor: "rgba(124, 106, 247, 0.15)",
+    borderLeft: "3px solid #7C6AF7",
+    paddingLeft: "15px",
+  },
+  rowName: {
+    fontSize: "12px",
+    fontWeight: 600,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap" as const,
+  },
+  rowMeta: {
+    display: "flex",
+    alignItems: "center",
+    gap: "8px",
+    marginTop: "4px",
+    fontSize: "10px",
+    color: "#888",
+  },
+  stage: {
+    textTransform: "capitalize" as const,
+  },
+  progress: {
+    color: "#777",
+  },
+  branch: {
+    maxWidth: "80px",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap" as const,
+  },
+  badges: {
+    display: "flex",
+    gap: "4px",
+    marginTop: "4px",
+  },
+  badgeRecon: {
+    fontSize: "9px",
+    fontWeight: 600,
+    padding: "1px 4px",
+    borderRadius: "3px",
+    backgroundColor: "rgba(212, 160, 23, 0.2)",
+    color: "#d4a017",
+  },
+  badgeDiverged: {
+    fontSize: "9px",
+    fontWeight: 600,
+    padding: "1px 4px",
+    borderRadius: "3px",
+    backgroundColor: "rgba(224, 160, 64, 0.2)",
+    color: "#e0a040",
   },
 };

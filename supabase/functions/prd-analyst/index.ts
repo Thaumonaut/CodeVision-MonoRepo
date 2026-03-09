@@ -258,6 +258,96 @@ async function callLLMStream(
   throw new Error(`Unknown LLM provider: ${provider}`);
 }
 
+async function callLLMNonStream(
+  provider: string,
+  apiKey: string,
+  model: string,
+  baseUrl: string | undefined,
+  systemPrompt: string,
+  userMessage: string,
+): Promise<string> {
+  if (provider === 'anthropic') {
+    const response = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 2048,
+        system: systemPrompt,
+        messages: [{ role: 'user' as const, content: userMessage }],
+        stream: false,
+      }),
+    });
+    if (!response.ok) throw new Error(`Anthropic error: ${response.status}`);
+    const data = await response.json();
+    const text = data.content?.[0]?.text;
+    return typeof text === 'string' ? text : '';
+  }
+  if (provider === 'openai') {
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userMessage },
+        ],
+        stream: false,
+      }),
+    });
+    if (!response.ok) throw new Error(`OpenAI error: ${response.status}`);
+    const data = await response.json();
+    return data.choices?.[0]?.message?.content ?? '';
+  }
+  if (provider === 'openrouter') {
+    const endpoint = `${baseUrl ?? 'https://openrouter.ai/api/v1'}/chat/completions`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'HTTP-Referer': 'https://codevision.ai',
+        'X-Title': 'CodeVision',
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userMessage },
+        ],
+        stream: false,
+      }),
+    });
+    if (!response.ok) throw new Error(`OpenRouter error: ${response.status}`);
+    const data = await response.json();
+    return data.choices?.[0]?.message?.content ?? '';
+  }
+  if (provider === 'ollama') {
+    const endpoint = `${baseUrl ?? 'http://localhost:11434'}/api/chat`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userMessage },
+        ],
+        stream: false,
+      }),
+    });
+    if (!response.ok) throw new Error(`Ollama error: ${response.status}`);
+    const data = await response.json();
+    return data.message?.content ?? '';
+  }
+  throw new Error(`Unknown LLM provider: ${provider}`);
+}
+
 type AIStructuredBlock = {
   question?: {
     questionId: string;
@@ -293,6 +383,55 @@ serve(async (req: Request) => {
   const envBaseUrl = Deno.env.get('LLM_BASE_URL');
 
   const body = await req.json();
+
+  if (body.selection_edit === true) {
+    const {
+      document_id,
+      section_key,
+      action,
+      selected_text,
+    } = body as { document_id: string; section_key: string; action: string; selected_text: string };
+    const supabase = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    let llmProvider = envProvider;
+    let llmApiKey = envApiKey;
+    let llmModel = envModel;
+    let llmBaseUrl: string | undefined = envBaseUrl;
+    const { data: prd } = await supabase
+      .from('prds')
+      .select('org_id')
+      .eq('id', document_id)
+      .maybeSingle();
+    if (prd?.org_id) {
+      const { data: orgConfig } = await supabase
+        .from('org_ai_config')
+        .select('provider, model, api_key_encrypted, base_url')
+        .eq('org_id', prd.org_id)
+        .maybeSingle();
+      if (orgConfig) {
+        llmProvider = orgConfig.provider ?? envProvider;
+        llmModel = orgConfig.model ?? envModel;
+        llmBaseUrl = orgConfig.base_url ?? envBaseUrl;
+        if (orgConfig.api_key_encrypted) llmApiKey = orgConfig.api_key_encrypted;
+      }
+    }
+    const systemPrompt = `You are a writing assistant. The user has selected the following text from the \`${section_key}\` section of a prd document. Apply the action \`${action}\` (improve/expand/shorten/rewrite) to the selected text. Return ONLY the replacement text — no explanation, no markdown wrapper, no preamble.`;
+    const userMessage = `Selected text:\n\n${selected_text}`;
+    try {
+      const result = await callLLMNonStream(llmProvider, llmApiKey, llmModel, llmBaseUrl, systemPrompt, userMessage);
+      const replacement_text = (result ?? '').trim();
+      return new Response(JSON.stringify({ replacement_text }), {
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      });
+    } catch (err) {
+      return new Response(JSON.stringify({ error: String(err) }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      });
+    }
+  }
+
   const {
     session_id,
     document_id,

@@ -36,6 +36,8 @@ interface ChatPaneProps {
   mode?: string;
   reviewerComments?: string;
   readOnly?: boolean;
+  wizardMode?: boolean;
+  onWizardComplete?: () => void;
   onPatchesReceived: (patches: DocumentPatch[]) => void;
   onChecklistUpdates: (updates: ChecklistItem[]) => void;
 }
@@ -52,6 +54,8 @@ export function ChatPane({
   mode,
   reviewerComments,
   readOnly = false,
+  wizardMode = false,
+  onWizardComplete,
   onPatchesReceived,
   onChecklistUpdates,
 }: ChatPaneProps) {
@@ -307,6 +311,8 @@ export function ChatPane({
                 continue;
               }
               onChecklistUpdates([{ item: event.item, complete: event.complete, ...(event.label !== undefined ? { label: event.label } : {}) }]);
+            } else if (event.type === 'wizard_complete') {
+              onWizardComplete?.();
             } else if (event.type === 'metadata') {
               const payload = event.payload;
               if (!readOnly && payload?.document_patches?.length) {
@@ -416,7 +422,7 @@ export function ChatPane({
       <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
         {messages.length === 0 && (
           <p className="text-white/30 text-sm text-center mt-8">
-            Ask the AI to help you complete this document.
+            {wizardMode ? "Let's define your new feature. What's the name of this feature, and what problem does it solve?" : 'Ask the AI to help you complete this document.'}
           </p>
         )}
         {messages.map((msg, i) => (
@@ -482,7 +488,7 @@ export function ChatPane({
                 handleSend();
               }
             }}
-            placeholder="Reply to the AI..."
+            placeholder={wizardMode ? 'Type your answer…' : 'Reply to the AI...'}
             disabled={isStreaming}
             className="flex-1 bg-[#252525] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-white/30 resize-none focus:outline-none focus:border-white/30 disabled:opacity-50"
           />

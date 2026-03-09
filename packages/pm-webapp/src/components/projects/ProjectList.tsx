@@ -1,4 +1,7 @@
+"use client";
+
 import Link from "next/link";
+import { useState, useTransition } from "react";
 import type { ProjectWithStats } from "@/lib/types";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 
@@ -15,7 +18,35 @@ export function ProjectList({
   canCreateProjects = false,
   onCreateProject,
 }: ProjectListProps) {
-  if (projects.length === 0) {
+  const [items, setItems] = useState(projects);
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  function handleArchive(projectId: string) {
+    setError(null);
+    setArchivingId(projectId);
+    startTransition(async () => {
+      try {
+        const res = await fetch(`/api/projects/${projectId}/archive`, {
+          method: "POST",
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setError(
+            (data as { error?: string }).error ??
+              "Failed to archive project",
+          );
+          return;
+        }
+        setItems(prev => prev.filter(p => p.id !== projectId));
+        setArchivingId(null);
+      } catch {
+        setError("Failed to archive project");
+      }
+    });
+  }
+  if (items.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-24 text-center">
         <p className="text-white/50 text-sm mb-4">
@@ -54,33 +85,46 @@ export function ProjectList({
 
   return (
     <div className="flex flex-col gap-3">
-      {projects.map((project) => (
-        <Link
+      {items.map((project) => (
+        <div
           key={project.id}
-          href={`/projects/${project.id}`}
-          className="block bg-[#252525] border border-white/10 hover:border-white/25 rounded-xl px-5 py-4 cursor-pointer transition-colors"
+          className="bg-[#252525] border border-white/10 hover:border-white/25 rounded-xl px-5 py-4 transition-colors flex items-center justify-between gap-4"
         >
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-col gap-2 min-w-0">
-              <span className="text-white font-medium text-sm truncate">
-                {project.name}
-              </span>
-              {project.statuses.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {project.statuses.map((status) => (
-                    <StatusBadge key={status} status={status} />
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-6 shrink-0 text-right">
-              <Stat label="Chronicles" value={project.chronicleCount} />
-              <Stat label="PRDs" value={project.prdCount} />
-              <Stat label="In Eng." value={project.activeHandoffCount} />
-            </div>
+          <Link
+            href={`/projects/${project.id}`}
+            className="flex flex-col gap-2 min-w-0"
+          >
+            <span className="text-white font-medium text-sm truncate">
+              {project.name}
+            </span>
+            {project.statuses.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {project.statuses.map((status) => (
+                  <StatusBadge key={status} status={status} />
+                ))}
+              </div>
+            )}
+          </Link>
+          <div className="flex items-center gap-4 shrink-0 text-right">
+            <Stat label="Chronicles" value={project.chronicleCount} />
+            <Stat label="PRDs" value={project.prdCount} />
+            <Stat label="In Eng." value={project.activeHandoffCount} />
+            <button
+              type="button"
+              disabled={isPending && archivingId === project.id}
+              onClick={() => handleArchive(project.id)}
+              className="text-[11px] px-2 py-1 rounded bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-500/20 disabled:opacity-40"
+            >
+              Archive
+            </button>
           </div>
-        </Link>
+        </div>
       ))}
+      {error && (
+        <p className="mt-2 text-xs text-red-400">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

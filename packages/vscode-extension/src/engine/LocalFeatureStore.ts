@@ -91,4 +91,22 @@ export class LocalFeatureStore {
     );
     return pending;
   }
+
+  /** Lists all feature IDs (directory names under .cv/features). */
+  async listFeatureIds(): Promise<string[]> {
+    const featuresDir = path.join(this.workspaceRoot, ".cv", "features");
+    let entries: string[];
+    try {
+      entries = await fs.readdir(featuresDir);
+    } catch {
+      return [];
+    }
+    const dirs: string[] = [];
+    for (const entry of entries) {
+      const full = path.join(featuresDir, entry);
+      const stat = await fs.stat(full).catch(() => null);
+      if (stat?.isDirectory()) dirs.push(entry);
+    }
+    return dirs;
+  }
 }

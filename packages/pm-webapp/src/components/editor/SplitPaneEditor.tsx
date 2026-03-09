@@ -28,7 +28,18 @@ interface SplitPaneEditorProps {
   exportJob?: Pick<ExportJob, 'approval_attempt_id' | 'status' | 'last_error' | 'retry_count'> | null;
   reviewerComments?: string;
   activeHandoffExists?: boolean;
+  topBanner?: React.ReactNode;
 }
+
+/** Document lifecycle statuses only; export job statuses like 'succeeded' or 'failed' must not overwrite document state. */
+const DOCUMENT_STATUSES = new Set<string>([
+  'draft',
+  'review',
+  'returned',
+  'syncing',
+  'approved',
+  'approving_pending_export',
+]);
 
 function generateUUID(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
@@ -58,6 +69,7 @@ export function SplitPaneEditor({
   exportJob,
   reviewerComments,
   activeHandoffExists = false,
+  topBanner,
 }: SplitPaneEditorProps) {
   const [contentJson, setContentJson] = useState<Record<string, string>>(initialContent);
   const [revision, setRevision] = useState(initialRevision);
@@ -73,6 +85,7 @@ export function SplitPaneEditor({
   const [isReturning, setIsReturning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [currentExportJob, setCurrentExportJob] = useState(exportJob ?? null);
+  const [isSyncing, setIsSyncing] = useState(false);
   const [showHandoffWarning, setShowHandoffWarning] = useState(false);
   const [linkedChronicleId, setLinkedChronicleId] = useState<string | undefined>(initialLinkedChronicleId);
   const [showChangeChronicleModal, setShowChangeChronicleModal] = useState(false);
@@ -90,9 +103,7 @@ export function SplitPaneEditor({
     isChecklistComplete &&
     (status === 'draft' || (status === 'review' && canSelfApprove));
 
-  const showRetryBanner =
-    status === 'approving_pending_export' &&
-    currentExportJob?.status === 'failed';
+  const showRetryBanner = currentExportJob?.status === 'failed';
 
   async function handleApprove() {
     if (activeHandoffExists && !showHandoffWarning) {
@@ -154,7 +165,7 @@ export function SplitPaneEditor({
       }
 
       const data = await res.json();
-      setStatus(data.status ?? 'approving_pending_export');
+      setStatus(data.status ?? 'approved');
     } catch {
       setSubmitError('Network error. Please try again.');
     } finally {
@@ -177,7 +188,7 @@ export function SplitPaneEditor({
       });
 
       if (res.ok) {
-        setStatus('draft');
+        setStatus('returned');
         setShowReturnComments(false);
         setReturnComments('');
       }
@@ -185,6 +196,51 @@ export function SplitPaneEditor({
       // ignore
     } finally {
       setIsReturning(false);
+    }
+  }
+
+  async function handleSyncToGoogleDocs() {
+    const approvalAttemptId = generateUUID();
+    setIsSyncing(true);
+    try {
+      const res = await fetch(`/api/documents/${documentId}/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          documentType,
+          approvalAttemptId,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.status !== 'failed') {
+        const rawStatus = data.status;
+        const isDocumentStatus = rawStatus != null && DOCUMENT_STATUSES.has(rawStatus);
+        const isJobStatus = rawStatus === 'succeeded' || rawStatus === 'failed';
+        if (isDocumentStatus && !isJobStatus) {
+          setStatus(rawStatus);
+        }
+        setCurrentExportJob(prev =>
+          prev
+            ? { ...prev, approval_attempt_id: approvalAttemptId, status: 'succeeded' }
+            : { approval_attempt_id: approvalAttemptId, status: 'succeeded', last_error: null, retry_count: 0 },
+        );
+      } else {
+        setCurrentExportJob({
+          approval_attempt_id: approvalAttemptId,
+          status: 'failed',
+          last_error: data.error ?? 'Export failed',
+          retry_count: data.retry_count ?? 0,
+        });
+      }
+    } catch {
+      setCurrentExportJob({
+        approval_attempt_id: approvalAttemptId,
+        status: 'failed',
+        last_error: 'Network error',
+        retry_count: 0,
+      });
+    } finally {
+      setIsSyncing(false);
     }
   }
 
@@ -204,11 +260,14 @@ export function SplitPaneEditor({
 
       if (res.ok) {
         const data = await res.json();
-        if (data.status === 'approved') {
-          setStatus('approved');
+        const rawStatus = data.status;
+        const isDocumentStatus = rawStatus != null && DOCUMENT_STATUSES.has(rawStatus);
+        const isJobStatus = rawStatus === 'succeeded' || rawStatus === 'failed';
+        if (isDocumentStatus && !isJobStatus) {
+          setStatus(rawStatus);
         }
         setCurrentExportJob(prev =>
-          prev ? { ...prev, status: data.status === 'approved' ? 'succeeded' : 'failed' } : prev,
+          prev ? { ...prev, status: data.status === 'failed' ? 'failed' : 'succeeded' } : prev,
         );
       }
     } catch {
@@ -325,6 +384,7 @@ export function SplitPaneEditor({
 
   return (
     <div className="flex flex-col h-screen bg-[#1e1e1e]">
+      {topBanner}
       {/* Top bar */}
       <div className="bg-[#161616] border-b border-white/10 px-6 h-12 flex items-center justify-between flex-shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -344,6 +404,15 @@ export function SplitPaneEditor({
         </div>
         <div className="flex items-center gap-2">
           <span className="text-xs text-white/30">rev {revision}</span>
+
+          <button
+            type="button"
+            onClick={handleSyncToGoogleDocs}
+            disabled={isSyncing}
+            className="px-3 py-1 bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white text-xs font-medium rounded transition-colors"
+          >
+            {isSyncing ? 'Syncing…' : 'Sync to Google Docs'}
+          </button>
 
           {documentType === 'prd' && availableChronicles && availableChronicles.length > 0 && (
             <button
@@ -506,6 +575,22 @@ export function SplitPaneEditor({
 
       <div className="flex flex-1 min-h-0">
         <div className="w-[40%] flex-shrink-0 flex flex-col border-r border-white/10 bg-[#1e1e1e] min-h-0">
+          {status === 'returned' && (reviewRequest?.comments ?? reviewerComments) && (
+            <div className="flex-shrink-0 p-3 border-b border-white/10 bg-amber-900/20">
+              <p className="text-xs font-medium text-amber-300 mb-1">Reviewer comments</p>
+              <p className="text-sm text-white/90 whitespace-pre-wrap mb-3">
+                {reviewRequest?.comments ?? reviewerComments}
+              </p>
+              <button
+                type="button"
+                onClick={handleApprove}
+                disabled={isSubmitting}
+                className="px-3 py-1.5 bg-amber-700/80 hover:bg-amber-600 disabled:opacity-40 text-white text-xs font-medium rounded transition-colors"
+              >
+                {isSubmitting ? 'Submitting…' : 'Re-submit for Review'}
+              </button>
+            </div>
+          )}
           <ChatPane
             documentId={documentId}
             documentType={documentType}

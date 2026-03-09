@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { createServerClient, createServiceRoleClient } from '@/lib/supabase/server';
 import { getUserOrgs, getUser } from '@/lib/auth';
 import { SplitPaneEditor } from '@/components/editor/SplitPaneEditor';
+import { NextStepBanner } from '@/components/editor/NextStepBanner';
 import type { ReviewRequest, ExportJob } from '@/lib/types';
 
 interface PrdEditorPageProps {
@@ -25,6 +26,7 @@ export default async function PrdEditorPage({ params, searchParams }: PrdEditorP
     .select('id, title, status, content_json, revision, org_id, chronicle_id, project_id')
     .eq('id', prdId)
     .eq('project_id', projectId)
+    .is('archived_at', null)
     .maybeSingle();
 
   if (error || !prd) {
@@ -100,10 +102,22 @@ export default async function PrdEditorPage({ params, searchParams }: PrdEditorP
     activeHandoffExists = (activeHandoffCount ?? 0) > 0;
   }
 
+  let erdExistsForChronicle = false;
+  if (prd.chronicle_id && prd.status === 'approved') {
+    const { count } = await serviceSupabase
+      .from('erds')
+      .select('id', { count: 'exact', head: true })
+      .eq('chronicle_id', prd.chronicle_id);
+    erdExistsForChronicle = (count ?? 0) > 0;
+  }
+
+  const showNextStepBanner = prd.status === 'approved' && !erdExistsForChronicle && !!prd.chronicle_id;
+
   const { data: projectChronicles } = await supabase
     .from('chronicles')
     .select('id, title')
     .eq('project_id', projectId)
+    .is('archived_at', null)
     .order('created_at', { ascending: false });
   const availableChronicles = (projectChronicles ?? []).map(c => ({ id: c.id, title: c.title }));
 
@@ -125,6 +139,7 @@ export default async function PrdEditorPage({ params, searchParams }: PrdEditorP
       userRole={userRole}
       canSelfApprove={canSelfApprove}
       activeHandoffExists={activeHandoffExists}
+      topBanner={showNextStepBanner ? <NextStepBanner erdHref={`/projects/${projectId}/features/${prd.chronicle_id}/erd`} /> : undefined}
       reviewRequest={
         reviewRequest
           ? {

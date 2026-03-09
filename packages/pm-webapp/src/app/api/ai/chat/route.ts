@@ -36,6 +36,7 @@ export async function POST(req: NextRequest) {
     message: string;
     contentSnapshot: object;
     currentRevision: number;
+    wizard_mode?: boolean;
   };
 
   const supabase = createServerClient();
@@ -43,7 +44,7 @@ export async function POST(req: NextRequest) {
 
   const { data: doc, error: docError } = await supabase
     .from(table)
-    .select('id, org_id')
+    .select('id, org_id, status')
     .eq('id', documentId)
     .maybeSingle();
 
@@ -73,6 +74,7 @@ export async function POST(req: NextRequest) {
     user_message: message,
     document_snapshot: contentSnapshot,
     current_revision: currentRevision,
+    ...(documentType === 'chronicle' && doc && (doc as { status?: string }).status === 'wizard' && { wizard_mode: true }),
   };
 
   const controller = new AbortController();

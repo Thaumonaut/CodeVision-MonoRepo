@@ -61,13 +61,17 @@ export interface BranchStateFile {
 }
 
 export interface CommitTraceMetadata {
-  orgId: string;
-  projectId: string;
   chronicleId: string;
   prdId: string;
   erdId: string;
   specId: string;
   taskId: string;
+  engineerId: string;
+  policyProfile: PolicyProfile;
+  /** Internal only — not emitted as git trailer */
+  orgId?: string;
+  /** Internal only — not emitted as git trailer */
+  projectId?: string;
 }
 
 export interface RebaseProposal {
@@ -110,6 +114,8 @@ export interface AIContext {
   handoffId?: string;
   relevantFiles?: string[];
   additionalContext?: Record<string, unknown>;
+  /** When set, LLM calls can be aborted (e.g. for timeouts). */
+  signal?: AbortSignal;
 }
 
 export interface AIProvider {
@@ -162,6 +168,18 @@ export interface EditBlock {
   action_type: string;
   files: string[];
   description: string;
+  /** Full new file content or patch; set by Implementer persona output. */
+  content?: string;
+}
+
+export interface ImplementerOutput {
+  summary: string;
+  editBlocks: EditBlock[];
+}
+
+export interface EditBlockWithTier extends EditBlock {
+  tier: ConsentTier;
+  consentDecision: ConsentDecision;
 }
 
 export interface ConsentDecision {
@@ -201,6 +219,7 @@ export interface GitService {
     message: string,
     trace: CommitTraceMetadata,
   ): Promise<string>;
+  updateTaskStatus(taskId: string): Promise<void>;
   applyRebase(featureId: string): Promise<void>;
   writeDecisionLog(featureId: string, entry: string): Promise<void>;
   createGovernedBranch(

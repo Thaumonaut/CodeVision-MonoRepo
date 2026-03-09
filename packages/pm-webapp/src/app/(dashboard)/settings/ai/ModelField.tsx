@@ -48,7 +48,7 @@ function ProviderHint({ provider }: { provider: string }) {
         <>
           {" "}
           <a href={url} target="_blank" rel="noopener noreferrer" className="underline hover:text-white/60">
-            Get your API key
+            Get a key →
           </a>
         </>
       )}
@@ -85,8 +85,7 @@ export function ModelField({ defaultProvider, defaultModel }: ModelFieldProps) {
             name: m.name ?? m.id,
             context_length: m.context_length ?? 0,
           }))
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .slice(0, 500);
+          .sort((a, b) => a.name.localeCompare(b.name));
         if (requestVersionRef.current === version) {
           setModels(list);
           setLoading(false);

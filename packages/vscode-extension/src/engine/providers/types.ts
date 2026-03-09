@@ -11,6 +11,7 @@ export interface LLMRequest {
   systemPrompt?: string;
   messages: LLMMessage[];
   maxTokens?: number;
+  signal?: AbortSignal;
 }
 
 export interface LLMResponse {

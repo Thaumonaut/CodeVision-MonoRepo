@@ -58,6 +58,9 @@ export function SetupClient({
   const [isFinishing, setIsFinishing] = useState(false);
   const [activeQuestionCard, setActiveQuestionCard] =
     useState<QuestionCardEvent | null>(null);
+  const [completedSteps, setCompletedSteps] = useState<
+    Array<{ step: number; label: string }>
+  >([]);
   const openerSent = useRef(false);
 
   const parseContextUpdate = useCallback((text: string) => {
@@ -156,6 +159,15 @@ export function SetupClient({
                     content: streamed,
                   };
                   return next;
+                });
+              }
+              if (obj.type === "step_transition" && typeof obj.step === "number") {
+                setCompletedSteps((prev) => {
+                  if (prev.some((s) => s.step === obj.step)) return prev;
+                  return [
+                    ...prev,
+                    { step: obj.step, label: obj.label ?? "" },
+                  ];
                 });
               }
               if (obj.type === "question_card") {
@@ -285,6 +297,19 @@ export function SetupClient({
               {m.content || (m.role === "assistant" && isStreaming ? "…" : "")}
             </div>
           ))}
+          {completedSteps
+            .slice()
+            .sort((a, b) => a.step - b.step)
+            .map((s) => (
+              <div
+                key={s.step}
+                className="bg-[#1a2a1a] border border-[#2a4a2a] rounded-xl p-4"
+              >
+                <span className="text-green-400/90 text-sm font-medium">
+                  ✓ {s.label || `Step ${s.step} complete`}
+                </span>
+              </div>
+            ))}
           {activeQuestionCard && (
             <div className="pt-2">
               <QuestionCard
@@ -359,12 +384,14 @@ export function SetupClient({
           >
             {isFinishing ? "Saving…" : "Finish Setup"}
           </button>
-          <a
-            href={`/projects/${projectId}`}
-            className="px-4 py-2 text-white/70 text-sm hover:text-white"
+          <button
+            type="button"
+            onClick={() => void handleFinish()}
+            disabled={isFinishing}
+            className="px-4 py-2 text-white/70 text-sm hover:text-white disabled:opacity-50"
           >
             Skip for now
-          </a>
+          </button>
         </div>
       </div>
     </div>

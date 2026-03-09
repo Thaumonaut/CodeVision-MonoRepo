@@ -3,35 +3,16 @@ import Link from "next/link";
 interface WorkspaceSidebarProps {
   projectName: string;
   projectId: string;
-  chronicleCount: number;
-  prdCount: number;
-  activeSection: "chronicles" | "prds" | "context";
 }
 
-export function WorkspaceSidebar({
-  projectName,
-  projectId,
-  chronicleCount,
-  prdCount,
-  activeSection,
-}: WorkspaceSidebarProps) {
+export function WorkspaceSidebar({ projectName, projectId }: WorkspaceSidebarProps) {
   const navItems = [
     {
-      key: "chronicles" as const,
-      label: "Chronicles",
-      count: chronicleCount,
-      href: `/projects/${projectId}?section=chronicles`,
+      label: "Features",
+      href: `/projects/${projectId}`,
     },
     {
-      key: "prds" as const,
-      label: "PRDs",
-      count: prdCount,
-      href: `/projects/${projectId}?section=prds`,
-    },
-    {
-      key: "context" as const,
       label: "Project Context",
-      count: undefined as number | undefined,
       href: `/projects/${projectId}/context`,
     },
   ];
@@ -50,33 +31,15 @@ export function WorkspaceSidebar({
 
       {/* Nav */}
       <nav className="flex flex-col gap-0.5 p-2 flex-1">
-        {navItems.map((item) => {
-          const isActive = activeSection === item.key;
-          return (
-            <Link
-              key={item.key}
-              href={item.href}
-              className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors ${
-                isActive
-                  ? "bg-white/10 text-white font-medium"
-                  : "text-white/50 hover:text-white hover:bg-white/5"
-              }`}
-            >
-              <span>{item.label}</span>
-              {item.count !== undefined && (
-                <span
-                  className={`text-xs px-1.5 py-0.5 rounded-full ${
-                    isActive
-                      ? "bg-white/15 text-white/80"
-                      : "bg-white/5 text-white/30"
-                  }`}
-                >
-                  {item.count}
-                </span>
-              )}
-            </Link>
-          );
-        })}
+        {navItems.map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            className="flex items-center px-3 py-2 rounded-lg text-sm transition-colors text-white/50 hover:text-white hover:bg-white/5"
+          >
+            <span>{item.label}</span>
+          </Link>
+        ))}
       </nav>
 
       {/* Bottom */}

@@ -77,6 +77,7 @@ export function ErdSplitPaneEditor({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isJobActive = job && (job.status === 'queued' || job.status === 'running');
+  const showGuidedIntro = !erd && !isJobActive && !isGenerating;
 
   const supabase = createBrowserClient();
 
@@ -366,25 +367,62 @@ export function ErdSplitPaneEditor({
             </div>
           )}
 
-          <div className="border-b border-white/10 px-4 py-2 flex items-center gap-2 flex-shrink-0">
-            <p className="text-xs font-semibold text-white/40 uppercase tracking-widest">ERD</p>
-            {erd && <StatusBadge status={erdStatus} />}
-            {saveStatus === 'saving' && (
-              <span className="text-xs text-white/30 ml-auto">Saving…</span>
-            )}
-            {saveStatus === 'saved' && (
-              <span className="text-xs text-green-500/60 ml-auto">Saved</span>
-            )}
-          </div>
+          {showGuidedIntro ? (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className="bg-[#1e1e1e] border border-white/10 rounded-2xl p-10 max-w-md text-center space-y-6">
+                <div>
+                  <p className="text-lg font-semibold text-white/90 mb-1">🗂 Entity Relationship Diagram</p>
+                  <div className="h-px bg-white/10 my-4" />
+                  <p className="text-sm text-white/70 text-left">
+                    An ERD defines the data model your feature needs — the tables, fields, and
+                    relationships the engineering team will build. The AI will generate a first
+                    draft from your approved PRD.
+                  </p>
+                </div>
+                <div className="bg-[#252525] border border-white/10 rounded-lg p-4 text-left">
+                  <p className="text-xs text-white/40 uppercase tracking-wider mb-2">Generating from</p>
+                  <p className="text-sm text-white/90">{prdTitle}</p>
+                </div>
+                <div className="flex flex-col gap-3">
+                  <button
+                    onClick={() => void handleGenerate()}
+                    disabled={isGenerating}
+                    className="w-full px-4 py-2.5 text-sm font-semibold rounded-lg bg-purple-700/80 hover:bg-purple-600 disabled:opacity-40 text-white border border-purple-500 transition-colors"
+                  >
+                    Generate ERD
+                  </button>
+                  <a
+                    href={`/projects/${projectId}/features/${chronicleId}`}
+                    className="text-sm text-white/60 hover:text-white/90 transition-colors"
+                  >
+                    ← Back to Feature
+                  </a>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="border-b border-white/10 px-4 py-2 flex items-center gap-2 flex-shrink-0">
+                <p className="text-xs font-semibold text-white/40 uppercase tracking-widest">ERD</p>
+                {erd && <StatusBadge status={erdStatus} />}
+                {saveStatus === 'saving' && (
+                  <span className="text-xs text-white/30 ml-auto">Saving…</span>
+                )}
+                {saveStatus === 'saved' && (
+                  <span className="text-xs text-green-500/60 ml-auto">Saved</span>
+                )}
+              </div>
 
-          <textarea
-            value={erdContent}
-            onChange={e => handleErdContentChange(e.target.value)}
-            readOnly={!!isJobActive}
-            placeholder="ERD content will appear here after generation…"
-            className="flex-1 bg-transparent text-xs text-white/80 font-mono p-4 resize-none focus:outline-none placeholder-white/20"
-            spellCheck={false}
-          />
+              <textarea
+                value={erdContent}
+                onChange={e => handleErdContentChange(e.target.value)}
+                readOnly={!!isJobActive}
+                placeholder="ERD content will appear here after generation…"
+                className="flex-1 bg-transparent text-xs text-white/80 font-mono p-4 resize-none focus:outline-none placeholder-white/20"
+                spellCheck={false}
+              />
+            </>
+          )}
         </div>
       </div>
     </div>
