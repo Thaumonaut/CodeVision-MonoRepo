@@ -131,6 +131,20 @@ export async function POST(req: NextRequest) {
   }
 
   const replacementText = data.replacement_text ?? '';
+
+  const { data: docAtApply } = await supabase
+    .from(table)
+    .select('revision')
+    .eq('id', documentId)
+    .maybeSingle();
+
+  if (!docAtApply || docAtApply.revision !== expectedRevision) {
+    return NextResponse.json(
+      { code: 'revision_conflict', latestRevision: docAtApply?.revision ?? null },
+      { status: 409 },
+    );
+  }
+
   return NextResponse.json({
     replacementText,
     appliedRevision: doc.revision,

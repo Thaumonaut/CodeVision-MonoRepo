@@ -230,9 +230,22 @@ export function SetupClient({
   useEffect(() => {
     if (openerSent.current) return;
     openerSent.current = true;
-    const firstMessage = initialDescription?.trim()
-      ? `Our project: ${initialDescription}. ${SETUP_OPENER}`
-      : SETUP_OPENER;
+    const hasPartialState =
+      (typeof initialBrief === 'string' && initialBrief.trim().length > 0) ||
+      (Array.isArray(initialTechStack) && initialTechStack.length > 0) ||
+      (initialConstitution != null &&
+        typeof initialConstitution === 'object' &&
+        Object.values(initialConstitution).some(
+          (v) => typeof v === 'string' && v.trim().length > 0,
+        ));
+    let firstMessage: string;
+    if (hasPartialState) {
+      firstMessage = `I'm returning to continue setting up this project. Here's what we have so far — Project Brief: "${initialBrief || '(none yet)'}". Tech Stack: ${initialTechStack?.join(', ') || '(none yet)'}. Please continue from where we left off.`;
+    } else {
+      firstMessage = initialDescription?.trim()
+        ? `Our project: ${initialDescription}. ${SETUP_OPENER}`
+        : SETUP_OPENER;
+    }
     sendMessage(firstMessage, []);
   }, []);
 

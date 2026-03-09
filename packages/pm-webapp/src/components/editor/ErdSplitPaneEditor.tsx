@@ -55,6 +55,7 @@ export function ErdSplitPaneEditor({
   initialJob,
 }: ErdSplitPaneEditorProps) {
   const [erd, setErd] = useState(initialErd);
+  const [erdCreated, setErdCreated] = useState(initialErd !== null);
   const [erdContent, setErdContent] = useState(initialErd?.content ?? '');
   const [erdStatus, setErdStatus] = useState(initialErd?.status ?? 'draft');
   const [job, setJob] = useState<JobState | null>(
@@ -77,7 +78,7 @@ export function ErdSplitPaneEditor({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isJobActive = job && (job.status === 'queued' || job.status === 'running');
-  const showGuidedIntro = !erd && !isJobActive && !isGenerating;
+  const showGuidedIntro = !erdCreated && !isJobActive && !isGenerating;
 
   const supabase = createBrowserClient();
 
@@ -107,6 +108,7 @@ export function ErdSplitPaneEditor({
               const erdContent = (updated.result_json as Record<string, unknown>).erd_content;
               if (typeof erdContent === 'string') {
                 setErdContent(erdContent);
+                setErdCreated(true);
               }
             }
           },
@@ -132,6 +134,7 @@ export function ErdSplitPaneEditor({
       const content = (job.result_json as Record<string, unknown>).erd_content;
       if (typeof content === 'string' && !erdContent) {
         setErdContent(content);
+        setErdCreated(true);
       }
     }
   }, [job?.status, job?.result_json, erdContent]);

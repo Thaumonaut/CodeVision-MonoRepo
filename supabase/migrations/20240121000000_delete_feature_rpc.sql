@@ -34,3 +34,6 @@ BEGIN
   DELETE FROM chronicles WHERE id = p_chronicle_id;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION delete_feature_by_chronicle(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION delete_feature_by_chronicle(uuid) TO service_role;

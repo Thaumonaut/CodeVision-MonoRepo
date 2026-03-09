@@ -31,9 +31,23 @@ export class TaskGeneratorService {
   ): Promise<void> {
     const { featureId } = session;
 
+    // If no spec IDs provided, discover all specs from the feature directory
+    let specIds = approvedSpecIds;
+    if (specIds.length === 0) {
+      const specsDir = path.join(this.workspaceRoot, ".cv", "features", featureId, "specs");
+      try {
+        const entries = await fs.readdir(specsDir);
+        specIds = entries
+          .filter((e) => e.endsWith(".md"))
+          .map((e) => e.replace(/\.spec\.md$/, "").replace(/\.md$/, ""));
+      } catch {
+        // no specs directory
+      }
+    }
+
     // Read spec files
     const specContents: string[] = [];
-    for (const specId of approvedSpecIds) {
+    for (const specId of specIds) {
       const specPath = path.join(
         this.workspaceRoot,
         ".cv",

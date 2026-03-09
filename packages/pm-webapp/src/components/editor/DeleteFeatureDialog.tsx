@@ -16,6 +16,7 @@ export interface DeleteFeatureDialogProps {
     handoffCount: number;
   };
   onClose: () => void;
+  onDeleted: () => void;
 }
 
 export function DeleteFeatureDialog({
@@ -24,6 +25,7 @@ export function DeleteFeatureDialog({
   hasActiveHandoff,
   artifactSummary,
   onClose,
+  onDeleted,
 }: DeleteFeatureDialogProps) {
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -33,6 +35,7 @@ export function DeleteFeatureDialog({
     startTransition(async () => {
       try {
         await deleteFeature(projectId, chronicleId);
+        onDeleted();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to delete feature");
       }

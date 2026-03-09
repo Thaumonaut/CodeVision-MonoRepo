@@ -559,7 +559,9 @@ export function FeatureList({ features, projectId, orgId }: FeatureListProps) {
           }}
           onClose={() => {
             setDeletingChronicleId(null);
-            // Optimistically remove the feature if it no longer exists after delete
+          }}
+          onDeleted={() => {
+            setDeletingChronicleId(null);
             setFeatureStates(prev =>
               prev.filter(f => f.chronicleId !== deletingChronicleId),
             );

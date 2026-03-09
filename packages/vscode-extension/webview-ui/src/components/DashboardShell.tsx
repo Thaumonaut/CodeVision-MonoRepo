@@ -513,7 +513,7 @@ export function DashboardShell({
                 currentStage={featureSession.currentStage}
                 onSelectStage={stage => onSelectStage(featureSession.sessionId, stage)}
               />
-              {featureSession.currentStage === "tasks" && allSpecsApproved && dashboardState.taskListSummary.length === 0 && onGenerateTasks && (
+              {featureSession.currentStage === "tasks" && dashboardState.taskListSummary.length === 0 && onGenerateTasks && (
                 <div style={taskListStyles.section}>
                   <div style={taskListStyles.sectionLabel}>Tasks</div>
                   <button
@@ -521,10 +521,7 @@ export function DashboardShell({
                     style={taskListStyles.runBtn}
                     onClick={() => {
                       const handoffId = dashboardState.activeHandoffId ?? "";
-                      const specIds = specsGenerated?.specs
-                        .filter(s => s.status === "approved")
-                        .map(s => s.specId) ?? [];
-                      onGenerateTasks(featureSession.sessionId, handoffId, specIds);
+                      onGenerateTasks(featureSession.sessionId, handoffId, []);
                     }}
                   >
                     Generate Tasks

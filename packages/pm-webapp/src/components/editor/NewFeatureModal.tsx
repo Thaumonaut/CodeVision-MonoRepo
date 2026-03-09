@@ -25,6 +25,7 @@ export function NewFeatureModal({ projectId, orgId, onClose }: NewFeatureModalPr
   const [isDeleting, setIsDeleting] = useState(false);
   const [featureName, setFeatureName] = useState('Untitled Chronicle');
   const [isPending, startTransition] = useTransition();
+  const cancelledRef = useRef(false);
   const contentRef = useRef(contentJson);
   const revisionRef = useRef(revision);
   useEffect(() => {
@@ -37,6 +38,10 @@ export function NewFeatureModal({ projectId, orgId, onClose }: NewFeatureModalPr
       try {
         const id = await createDocument(projectId, 'chronicle', undefined, 'wizard');
         if (typeof id === 'string') {
+          if (cancelledRef.current) {
+            void deleteFeature(projectId, id);
+            return;
+          }
           setChronicleId(id);
         }
       } catch {
@@ -118,6 +123,7 @@ export function NewFeatureModal({ projectId, orgId, onClose }: NewFeatureModalPr
 
   function handleCancel() {
     if (!chronicleId) {
+      cancelledRef.current = true;
       onClose();
       return;
     }
