@@ -10,6 +10,7 @@ interface Props {
   blockedReason?: string;
   requiresAcknowledgment: boolean;
   reconciliationPending?: { handoffId: string; reason: string; reconciliationEventId?: string } | null;
+  showReconciliationWarning?: boolean;
   onViewDiff?: (reconciliationEventId: string) => void;
   onStartReconciliation?: () => void;
   onSendMessage: (text: string) => void;
@@ -25,6 +26,7 @@ export function PlanningSession({
   blockedReason,
   requiresAcknowledgment,
   reconciliationPending,
+  showReconciliationWarning,
   onViewDiff,
   onStartReconciliation,
   onSendMessage,
@@ -91,7 +93,7 @@ export function PlanningSession({
             {msg.content}
           </div>
         ))}
-        {reconciliationPending && (
+        {reconciliationPending && showReconciliationWarning && (
           <div style={warnStyles.warnCard}>
             <div style={warnStyles.warnTitle}>
               ⚠ New Handoff Version {reconciliationPending.reason ? `(${reconciliationPending.reason})` : ""}

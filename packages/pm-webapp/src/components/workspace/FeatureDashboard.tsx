@@ -264,9 +264,9 @@ export function FeatureDashboard({
             taskCount: deletingFeature.tasksTotal,
             handoffCount: deletingFeature.latestHandoff ? 1 : 0,
           }}
-          onClose={() => {
-            // Cancel: only clear dialog state. Deletion redirects on success,
-            // so no local list filtering is needed here.
+          onClose={() => setDeletingChronicleId(null)}
+          onDeleted={() => {
+            setFeatureStates(prev => prev.filter(f => f.chronicleId !== deletingChronicleId));
             setDeletingChronicleId(null);
           }}
         />

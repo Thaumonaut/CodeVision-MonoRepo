@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { DeleteFeatureDialog } from '@/components/editor/DeleteFeatureDialog';
 
 interface DeleteFeatureButtonProps {
@@ -24,6 +25,7 @@ export function DeleteFeatureButton({
   artifactSummary,
 }: DeleteFeatureButtonProps) {
   const [showDialog, setShowDialog] = useState(false);
+  const router = useRouter();
 
   return (
     <>
@@ -41,6 +43,7 @@ export function DeleteFeatureButton({
           hasActiveHandoff={hasActiveHandoff}
           artifactSummary={artifactSummary}
           onClose={() => setShowDialog(false)}
+          onDeleted={() => router.push(`/projects/${projectId}`)}
         />
       )}
     </>

@@ -5,6 +5,7 @@ import type { WebviewBridge } from "./WebviewBridge.js";
 import type { AuthService } from "./AuthService.js";
 import type { HandoffService } from "../engine/HandoffService.js";
 import type { SyncService } from "../engine/SyncService.js";
+import type { GitService } from "../types/engine.js";
 import type { WebActivityFeature, SoftClaim, FeatureListRow } from "../types/rpc.js";
 
 interface SupabaseConfig {
@@ -23,6 +24,7 @@ export class RealtimeService {
   private supabase: SupabaseClient | null = null;
   private handoffService: HandoffService | null = null;
   private syncService: SyncService | null = null;
+  private gitService: GitService | null = null;
   private projectId: string = "";
 
   constructor(
@@ -40,6 +42,10 @@ export class RealtimeService {
 
   setSyncService(ss: SyncService): void {
     this.syncService = ss;
+  }
+
+  setGitService(gs: GitService | null): void {
+    this.gitService = gs;
   }
 
   async readEngineerSessionState(engineerId: string, orgId: string): Promise<string | null> {
@@ -160,6 +166,21 @@ export class RealtimeService {
         String(sortKey(a)).localeCompare(String(sortKey(b)), undefined, { numeric: true }),
       );
 
+      let divergenceResult = { hasDivergence: false };
+      let currentBranch = "";
+      if (this.gitService) {
+        try {
+          divergenceResult = await this.gitService.detectDivergence();
+        } catch {
+          divergenceResult = { hasDivergence: false };
+        }
+        try {
+          currentBranch = await this.gitService.getCurrentBranch();
+        } catch {
+          currentBranch = "";
+        }
+      }
+
       const handoffAggregates: Array<{ featureName: string; branchName: string; tasksDone: number; tasksTotal: number; hasReconciliationPending: boolean }> = handoffs.map((h) => ({
         featureName: chronicleTitles.get(h.chronicle_id) ?? "Feature",
         branchName: h.branch_name ?? "",
@@ -182,14 +203,14 @@ export class RealtimeService {
             : defaultAgg;
         return {
           featureSessionId: s.id,
-          handoffId: handoffId ?? undefined,
+          handoffId: handoffId,
           featureName: agg.featureName,
           currentStage: s.current_stage,
           tasksDone: agg.tasksDone,
           tasksTotal: agg.tasksTotal,
           branchName: agg.branchName,
           hasReconciliationPending: agg.hasReconciliationPending,
-          hasDivergence: false,
+          hasDivergence: divergenceResult.hasDivergence && agg.branchName !== "" && agg.branchName === currentBranch,
         };
       });
     } catch (err) {
@@ -286,8 +307,26 @@ export class RealtimeService {
       .channel("reconciliation_events_changes")
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "reconciliation_events" },
-        () => {
+        { event: "INSERT", schema: "public", table: "reconciliation_events" },
+        (payload) => {
+          const row = payload.new as {
+            id: string;
+            handoff_package_id: string;
+            triggering_handoff_id: string | null;
+            affected_task_ids: string[] | null;
+            status: string;
+          };
+          if (row.status === "pending") {
+            this.bridge.postMessage({
+              type: "RECONCILIATION_REQUIRED",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              handoffId: row.handoff_package_id,
+              reconciliationEventId: row.id,
+              affectedTaskIds: row.affected_task_ids ?? [],
+              reason: "A new handoff version requires reconciliation of in-progress tasks.",
+            });
+          }
           void this._pushFeatureListUpdate();
         },
       )

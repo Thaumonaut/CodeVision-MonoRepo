@@ -10,7 +10,7 @@ import { RealtimeService } from "./host/RealtimeService.js";
 import { Engine, TaskGeneratorService } from "./engine/index.js";
 import { isCVWorkspace, createCVScaffold } from "./utils/workspace.js";
 import { RepoScanner } from "./engine/RepoScanner.js";
-import type { DashboardState, SyncConflictArtifact } from "./types/rpc.js";
+import type { DashboardState, SyncConflictArtifact, TaskSummary } from "./types/rpc.js";
 import type { FeatureStage, PolicyProfile } from "./types/engine.js";
 
 let realtimeService: RealtimeService | undefined;
@@ -101,6 +101,56 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       console.error("[CodeVision] OPEN_MERGE_EDITOR handler error:", err);
     }
   });
+
+  async function fetchTaskSummariesForHandoff(
+    supabaseClient: import("@supabase/supabase-js").SupabaseClient | null,
+    handoffId: string | null | undefined,
+  ): Promise<TaskSummary[]> {
+    if (!supabaseClient || !handoffId) return [];
+    try {
+      const { data: erds } = await supabaseClient
+        .from("erds")
+        .select("id")
+        .eq("handoff_id", handoffId);
+      const erdIds = (erds ?? []).map((e: { id: string }) => e.id);
+      if (erdIds.length === 0) return [];
+
+      const { data: specs } = await supabaseClient
+        .from("specs")
+        .select("id")
+        .in("erd_id", erdIds);
+      const specIds = (specs ?? []).map((s: { id: string }) => s.id);
+      if (specIds.length === 0) return [];
+
+      const { data: tasks } = await supabaseClient
+        .from("tasks")
+        .select("id, title, status, spec_id, assignee_type, consent_tier")
+        .in("spec_id", specIds);
+      if (!tasks) return [];
+
+      const statusMap: Record<string, TaskSummary["status"]> = {
+        todo: "pending",
+        in_progress: "in_progress",
+        done: "completed",
+        blocked: "blocked",
+        needs_reconciliation: "blocked",
+      };
+
+      return (tasks as Array<{ id: string; title: string; status: string; spec_id?: string; assignee_type?: string; consent_tier?: string }>).map((t) => {
+        const summary: TaskSummary = {
+          id: t.id,
+          title: t.title,
+          status: statusMap[t.status] ?? "pending",
+        };
+        if (t.spec_id !== undefined) summary.specId = t.spec_id;
+        if (t.assignee_type !== undefined) summary.assignee_type = t.assignee_type as TaskSummary["assignee_type"];
+        if (t.consent_tier !== undefined) summary.consent_tier = t.consent_tier as TaskSummary["consent_tier"];
+        return summary;
+      });
+    } catch {
+      return [];
+    }
+  }
 
   // Called for every new panel or activity-bar view. Registers message
   // handlers on the fresh bridge and updates the realtime push target so
@@ -1132,6 +1182,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           if (handoffId) {
             await engine.sessionOrchestrator.resumeHandoffSession(handoffId, bridge);
           }
+          try {
+            const tasks = await fetchTaskSummariesForHandoff(tempClient, handoffId ?? null);
+            bridge.postMessage({
+              type: "STATE_UPDATE",
+              requestId: crypto.randomUUID(),
+              timestamp: Date.now(),
+              dashboardState: {
+                initialized: true,
+                activeHandoffId: handoffId ?? null,
+                taskListSummary: tasks,
+                activeFeatureSessionId: featureSessionId,
+              },
+            });
+          } catch (taskErr) {
+            console.error("[CodeVision] SELECT_ACTIVE_FEATURE: could not fetch task summaries:", taskErr);
+          }
         }
       } catch (err) {
         console.error("[CodeVision] SELECT_ACTIVE_FEATURE: could not resume planning session:", err);
@@ -1181,6 +1247,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     realtimeService.setHandoffService(engine.handoffService);
     realtimeService.setSyncService(engine.syncService);
+    realtimeService.setGitService(engine.gitService);
     await realtimeService.start(userId, authService, activeProjectId);
 
     if (userId && activeOrgId && activeProjectId) {
@@ -1188,6 +1255,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const featureList = await realtimeService.fetchFeatureList(activeProjectId);
       const validId = featureList.some((r) => r.featureSessionId === storedId) ? storedId : null;
       // Restore saved ID: rehydrate session if missing, then switch and broadcast active context.
+      let restoredHandoffId: string | null = null;
+      let restoredTasks: TaskSummary[] = [];
       if (validId) {
         await engine.featureSessionService.switchActiveSession(validId, dashboardPanel.bridge);
         try {
@@ -1205,9 +1274,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
                 .select("handoff_id")
                 .eq("id", validId)
                 .single();
-              const handoffId = (data as { handoff_id?: string | null } | null)?.handoff_id;
+              const handoffId = (data as { handoff_id?: string | null } | null)?.handoff_id ?? null;
+              restoredHandoffId = handoffId;
               if (handoffId) {
                 await engine.sessionOrchestrator.resumeHandoffSession(handoffId, dashboardPanel.bridge);
+              }
+              try {
+                restoredTasks = await fetchTaskSummariesForHandoff(tempClient, handoffId);
+              } catch (taskErr) {
+                console.error("[CodeVision] open-restore: could not fetch task summaries:", taskErr);
               }
             }
           }
@@ -1219,7 +1294,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         type: "STATE_UPDATE",
         requestId: crypto.randomUUID(),
         timestamp: Date.now(),
-        dashboardState: { ...initialState, activeFeatureSessionId: validId },
+        dashboardState: {
+          ...initialState,
+          activeFeatureSessionId: validId,
+          taskListSummary: restoredTasks,
+          activeHandoffId: restoredHandoffId ?? null,
+        },
       });
     }
   } else {

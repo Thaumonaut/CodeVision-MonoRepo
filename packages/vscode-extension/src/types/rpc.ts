@@ -64,6 +64,7 @@ export interface TaskSummary {
   title: string;
   status: "pending" | "in_progress" | "completed" | "blocked";
   specId?: string;
+  specTitle?: string;
   assignee_type?: "ai" | "human";
   consent_tier?: "green" | "yellow" | "red";
 }

@@ -318,6 +318,7 @@ export function DashboardShell({
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
   const [showRebasePanel, setShowRebasePanel] = useState(false);
   const [pendingDeleteTaskId, setPendingDeleteTaskId] = useState<string | null>(null);
+  const [showReconciliationWarning, setShowReconciliationWarning] = useState(false);
   const hasActiveHandoff = Boolean(dashboardState.activeHandoffId);
   const hasQueue = handoffPackages.length > 0;
   const isDiverged = Boolean(dashboardState.branchStatus?.isDiverged);
@@ -400,6 +401,7 @@ export function DashboardShell({
             {...(planningSession.blockedReason !== undefined ? { blockedReason: planningSession.blockedReason } : {})}
             requiresAcknowledgment={planningSession.requiresAcknowledgment}
             reconciliationPending={reconciliationPending ?? undefined}
+            showReconciliationWarning={showReconciliationWarning}
             onViewDiff={onViewDiff}
             onStartReconciliation={onStartReconciliation}
             onSendMessage={msg => onSendMessage(planningSession.sessionId, msg)}
@@ -589,7 +591,13 @@ export function DashboardShell({
                                             ...(isDisabled ? taskListStyles.runBtnDisabled : {}),
                                           }}
                                           disabled={isDisabled}
-                                          onClick={() => onRunTask?.(task.id, featureSession.sessionId)}
+                                          onClick={() => {
+                                            if (reconciliationPending) {
+                                              setShowReconciliationWarning(true);
+                                              return;
+                                            }
+                                            onRunTask?.(task.id, featureSession.sessionId);
+                                          }}
                                         >
                                           {isRunning ? "Running…" : "Run Task"}
                                         </button>
